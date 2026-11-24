@@ -37,6 +37,9 @@ pub enum ApiErrorCode {
     AlreadyInMatch,
     NotYourTurn,
     StaleTurn,
+    TurnTaken,
+    Forbidden,
+    ReportResolved,
     UnsupportedMediaType,
     Internal,
 }
