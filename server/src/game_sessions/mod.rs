@@ -3,8 +3,8 @@ mod store;
 mod tests;
 
 pub use store::{
-    GameMode, GameRecord, GameStatus, GameStore, MoveRecord, NewMove, PgSongCatalog, SongCatalog,
-    SongInfo,
+    GameMode, GameRecord, GameStatus, GameStore, MoveRecord, NewMove, PgGameStore, PgSongCatalog,
+    SongCatalog, SongInfo,
 };
 
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use data_management::RepoError;
 use game_engine::{Chain, CreditId, MAX_USES, MoveAttempt, MoveRejection, RecordingId, Song};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::api_types::{Credit, RecordingSummary};
@@ -31,15 +32,16 @@ pub enum GameError {
 
 impl fmt::Display for GameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            GameError::NotFound => f.write_str("game not found"),
-            GameError::GameEnded => f.write_str("the game has ended"),
-            GameError::UnknownRecording => f.write_str("that recording is not in the catalog"),
-            GameError::NoPlayableSongs => f.write_str("the catalog has no playable songs"),
-            GameError::TurnTaken => f.write_str("another move was saved for this turn first"),
-            GameError::BrokenHistory => f.write_str("the saved moves no longer follow the rules"),
-            GameError::Repo(err) => write!(f, "storage error: {err}"),
-        }
+        let message: &str = match self {
+            GameError::NotFound => "game not found",
+            GameError::GameEnded => "the game has ended",
+            GameError::UnknownRecording => "that recording is not in the catalog",
+            GameError::NoPlayableSongs => "the catalog has no playable songs",
+            GameError::TurnTaken => "another move was saved for this turn first",
+            GameError::BrokenHistory => "the saved moves no longer follow the rules",
+            GameError::Repo(err) => return write!(f, "storage error: {err}"),
+        };
+        f.write_str(message)
     }
 }
 
@@ -90,15 +92,24 @@ impl MoveOutcome {
     }
 }
 
+#[derive(Clone)]
 pub struct GameSessions<S, C> {
     store: S,
     catalog: C,
 }
 
+pub type PgGameSessions = GameSessions<PgGameStore, PgSongCatalog>;
+
+impl PgGameSessions {
+    pub fn from_pool(pool: PgPool) -> Self {
+        GameSessions::new(PgGameStore::new(pool.clone()), PgSongCatalog::new(pool))
+    }
+}
+
 type SongCache = HashMap<Uuid, Option<SongInfo>>;
 impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
     pub fn new(store: S, catalog: C) -> Self {
-        Self { store, catalog }
+        GameSessions { store, catalog }
     }
     pub async fn start_solo(
         &self,
@@ -118,16 +129,15 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             Some(song) if !song.credits.is_empty() => {}
             _ => return Err(GameError::UnknownRecording),
         }
+
         let game = self.store.create_solo(user_id, opening_id).await?;
         self.view(&game, &[], &mut songs).await
     }
-
     pub async fn get_state(&self, user_id: Uuid, game_id: Uuid) -> Result<GameView, GameError> {
         let game = self.load_game(user_id, game_id).await?;
         let moves = self.store.list_moves(game_id).await?;
         self.view(&game, &moves, &mut SongCache::new()).await
     }
-
     pub async fn submit_move(
         &self,
         user_id: Uuid,
@@ -171,10 +181,12 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             })
             .await;
         match saved {
-            Ok(()) => {}
+            Ok(true) => {}
+            Ok(false) => return Err(GameError::GameEnded),
             Err(RepoError::Conflict(_)) => return Err(GameError::TurnTaken),
             Err(err) => return Err(err.into()),
         }
+
         moves.push(MoveRecord {
             turn_number,
             user_id,
@@ -187,27 +199,19 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             game,
         })
     }
-
     pub async fn end(&self, user_id: Uuid, game_id: Uuid) -> Result<GameView, GameError> {
         let game = self.load_game(user_id, game_id).await?;
         if game.status == GameStatus::Ended {
             return Err(GameError::GameEnded);
         }
-        let moves = self.store.list_moves(game_id).await?;
-        let accepted_links = moves.len() as i32;
-        let ended_at = Utc::now();
-        if !self.store.end(game_id, accepted_links, ended_at).await? {
+        if !self.store.end(game_id).await? {
             return Err(GameError::GameEnded);
         }
-        let ended = GameRecord {
-            status: GameStatus::Ended,
-            accepted_links: Some(accepted_links),
-            ended_at: Some(ended_at),
-            ..game
-        };
+
+        let ended = self.store.get(game_id).await?.ok_or(GameError::NotFound)?;
+        let moves = self.store.list_moves(game_id).await?;
         self.view(&ended, &moves, &mut SongCache::new()).await
     }
-
     async fn load_game(&self, user_id: Uuid, game_id: Uuid) -> Result<GameRecord, GameError> {
         match self.store.get(game_id).await? {
             Some(game) if game.mode == GameMode::Solo && game.player_ids.contains(&user_id) => {
@@ -216,7 +220,6 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             _ => Err(GameError::NotFound),
         }
     }
-
     async fn song(
         &self,
         songs: &mut SongCache,
@@ -229,7 +232,6 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
         songs.insert(recording_id, found.clone());
         Ok(found)
     }
-
     async fn saved_song(
         &self,
         songs: &mut SongCache,
@@ -239,7 +241,6 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             .await?
             .ok_or(GameError::BrokenHistory)
     }
-
     async fn replay(
         &self,
         game: &GameRecord,
@@ -258,7 +259,6 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
         }
         Ok(chain)
     }
-
     async fn view(
         &self,
         game: &GameRecord,
