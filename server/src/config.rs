@@ -6,6 +6,7 @@ pub struct Config {
     pub session_ttl: Duration,
     pub cookie_secure: bool,
     pub bind_address: SocketAddr,
+    pub turn_length: Duration,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,11 +52,22 @@ impl Config {
             .unwrap_or_else(|| "127.0.0.1:3000".into())
             .parse()
             .map_err(|_| ConfigError("BIND_ADDRESS must be a socket address"))?;
+        let turn_seconds = match lookup("TURN_SECONDS") {
+            None => 45,
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| (1..=3600).contains(value))
+                .ok_or(ConfigError(
+                    "TURN_SECONDS must be a whole number from 1 to 3600",
+                ))?,
+        };
         Ok(Self {
             database_url,
             session_ttl: Duration::from_secs(seconds),
             cookie_secure,
             bind_address,
+            turn_length: Duration::from_secs(turn_seconds),
         })
     }
 }
@@ -86,6 +98,19 @@ mod tests {
         assert_eq!(config.session_ttl, Duration::from_secs(604800));
         assert!(!config.cookie_secure);
         assert_eq!(config.bind_address.to_string(), "127.0.0.1:3000");
+        assert_eq!(config.turn_length, Duration::from_secs(45));
+    }
+
+    #[test]
+    fn reads_a_custom_turn_length_and_rejects_bad_ones() {
+        let mut values = values();
+        values.insert("TURN_SECONDS".into(), "30".into());
+        let config = Config::from_lookup(|key| values.get(key).cloned()).unwrap();
+        assert_eq!(config.turn_length, Duration::from_secs(30));
+        for value in ["0", "-5", "ten", "3601"] {
+            values.insert("TURN_SECONDS".into(), value.into());
+            assert!(Config::from_lookup(|key| values.get(key).cloned()).is_err());
+        }
     }
 
     #[test]

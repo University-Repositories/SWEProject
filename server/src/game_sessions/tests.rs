@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::*;
@@ -115,7 +116,8 @@ impl SongCatalog for MemoryCatalog {
     }
 }
 
-// Test catalog. Songs 1 to 5 all share credit 10, so 1 -> 2 -> 3 -> 4 uses it three times and 5 would be its fourth use.
+// Test catalog. Songs 1 to 5 all share credit 10, so 1 -> 2 -> 3 -> 4 uses it
+// three times and 5 would be its fourth use. Song 6 shares nothing with the others.
 
 fn song_id(n: u128) -> Uuid {
     Uuid::from_u128(n)
