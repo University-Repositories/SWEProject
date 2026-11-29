@@ -28,7 +28,12 @@ impl ApiError {
                 StatusCode::UNAUTHORIZED
             }
             ApiErrorCode::NotFound => StatusCode::NOT_FOUND,
-            ApiErrorCode::UsernameTaken | ApiErrorCode::GameEnded => StatusCode::CONFLICT,
+            ApiErrorCode::UsernameTaken
+            | ApiErrorCode::GameEnded
+            | ApiErrorCode::MatchFull
+            | ApiErrorCode::AlreadyInMatch
+            | ApiErrorCode::NotYourTurn
+            | ApiErrorCode::StaleTurn => StatusCode::CONFLICT,
             ApiErrorCode::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ApiErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }

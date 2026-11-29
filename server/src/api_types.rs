@@ -33,6 +33,10 @@ pub enum ApiErrorCode {
     NotFound,
     UsernameTaken,
     GameEnded,
+    MatchFull,
+    AlreadyInMatch,
+    NotYourTurn,
+    StaleTurn,
     UnsupportedMediaType,
     Internal,
 }
@@ -237,6 +241,70 @@ pub struct Report {
 pub enum ReportStatus {
     Open,
     Resolved,
+}
+
+// --- Match Wire Types (PBIs 22, 23, and 27 to 30) ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum MatchStatus {
+    Waiting,
+    Active,
+    Ended,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MatchPlayer {
+    pub user_id: Uuid,
+    pub username: String,
+    pub lives: u8,
+    pub is_turn: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MatchState {
+    pub id: Uuid,
+    pub status: MatchStatus,
+    pub invite_code: Option<String>,
+    pub players: Vec<MatchPlayer>,
+    pub turn_number: u32,
+    pub turn_ends_at: Option<DateTime<Utc>>,
+    pub server_time: DateTime<Utc>,
+    pub opening: RecordingSummary,
+    pub links: Vec<ChainLink>,
+    pub credit_uses: Vec<CreditUse>,
+    pub winner_user_id: Option<Uuid>,
+    pub version: i32,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct JoinMatchRequest {
+    pub invite_code: String,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SubmitMatchMoveRequest {
+    pub turn_number: u32,
+    pub recording_id: Uuid,
+    pub credit_id: Uuid,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MatchMoveResult {
+    pub accepted: bool,
+    pub rejection: Option<MoveRejectionDetail>,
+    pub state: MatchState,
 }
 
 #[cfg(test)]

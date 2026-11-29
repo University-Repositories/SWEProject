@@ -1,22 +1,27 @@
+mod history;
+mod matches;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub use matches::{
+    MatchError, MatchMoveOutcome, MatchPlayerView, MatchSessions, MatchStatus, MatchView,
+};
 pub use store::{
     GameMode, GameRecord, GameStatus, GameStore, MoveRecord, NewMove, PgGameStore, PgSongCatalog,
     SongCatalog, SongInfo,
 };
 
-use std::collections::HashMap;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
 use data_management::RepoError;
-use game_engine::{Chain, CreditId, MAX_USES, MoveAttempt, MoveRejection, RecordingId, Song};
+use game_engine::{CreditId, MoveAttempt, MoveRejection};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::api_types::{Credit, RecordingSummary};
+use history::{HistoryError, SavedLink, Songs, engine_song};
 
 #[derive(Debug)]
 pub enum GameError {
@@ -50,6 +55,15 @@ impl std::error::Error for GameError {}
 impl From<RepoError> for GameError {
     fn from(err: RepoError) -> Self {
         GameError::Repo(err)
+    }
+}
+
+impl From<HistoryError> for GameError {
+    fn from(err: HistoryError) -> Self {
+        match err {
+            HistoryError::Broken => GameError::BrokenHistory,
+            HistoryError::Repo(err) => GameError::Repo(err),
+        }
     }
 }
 
@@ -106,7 +120,6 @@ impl PgGameSessions {
     }
 }
 
-type SongCache = HashMap<Uuid, Option<SongInfo>>;
 impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
     pub fn new(store: S, catalog: C) -> Self {
         GameSessions { store, catalog }
@@ -124,19 +137,19 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
                 .await?
                 .ok_or(GameError::NoPlayableSongs)?,
         };
-        let mut songs = SongCache::new();
-        match self.song(&mut songs, opening_id).await? {
+        let mut songs = Songs::new(&self.catalog);
+        match songs.find(opening_id).await? {
             Some(song) if !song.credits.is_empty() => {}
             _ => return Err(GameError::UnknownRecording),
         }
 
         let game = self.store.create_solo(user_id, opening_id).await?;
-        self.view(&game, &[], &mut songs).await
+        game_view(&game, &[], &mut songs).await
     }
     pub async fn get_state(&self, user_id: Uuid, game_id: Uuid) -> Result<GameView, GameError> {
         let game = self.load_game(user_id, game_id).await?;
         let moves = self.store.list_moves(game_id).await?;
-        self.view(&game, &moves, &mut SongCache::new()).await
+        game_view(&game, &moves, &mut Songs::new(&self.catalog)).await
     }
     pub async fn submit_move(
         &self,
@@ -150,19 +163,21 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             return Err(GameError::GameEnded);
         }
         let mut moves = self.store.list_moves(game_id).await?;
-        let mut songs = SongCache::new();
-        let next = self
-            .song(&mut songs, recording_id)
+        let mut songs = Songs::new(&self.catalog);
+        let next = songs
+            .find(recording_id)
             .await?
             .ok_or(GameError::UnknownRecording)?;
 
-        let mut chain = self.replay(&game, &moves, &mut songs).await?;
+        let mut chain = songs
+            .replay(game.opening_recording_id, &saved_links(&moves))
+            .await?;
         let attempt = MoveAttempt {
             song: engine_song(&next),
             selected_credit: CreditId(credit_id),
         };
         if let Err(rejection) = chain.apply(attempt) {
-            let game = self.view(&game, &moves, &mut songs).await?;
+            let game = game_view(&game, &moves, &mut songs).await?;
             return Ok(MoveOutcome {
                 rejection: Some(rejection),
                 game,
@@ -193,7 +208,7 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             recording_id,
             credit_id,
         });
-        let game = self.view(&game, &moves, &mut songs).await?;
+        let game = game_view(&game, &moves, &mut songs).await?;
         Ok(MoveOutcome {
             rejection: None,
             game,
@@ -210,7 +225,7 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
 
         let ended = self.store.get(game_id).await?.ok_or(GameError::NotFound)?;
         let moves = self.store.list_moves(game_id).await?;
-        self.view(&ended, &moves, &mut SongCache::new()).await
+        game_view(&ended, &moves, &mut Songs::new(&self.catalog)).await
     }
     async fn load_game(&self, user_id: Uuid, game_id: Uuid) -> Result<GameRecord, GameError> {
         match self.store.get(game_id).await? {
@@ -220,119 +235,41 @@ impl<S: GameStore, C: SongCatalog> GameSessions<S, C> {
             _ => Err(GameError::NotFound),
         }
     }
-    async fn song(
-        &self,
-        songs: &mut SongCache,
-        recording_id: Uuid,
-    ) -> Result<Option<SongInfo>, GameError> {
-        if let Some(found) = songs.get(&recording_id) {
-            return Ok(found.clone());
-        }
-        let found = self.catalog.song(recording_id).await?;
-        songs.insert(recording_id, found.clone());
-        Ok(found)
-    }
-    async fn saved_song(
-        &self,
-        songs: &mut SongCache,
-        recording_id: Uuid,
-    ) -> Result<SongInfo, GameError> {
-        self.song(songs, recording_id)
-            .await?
-            .ok_or(GameError::BrokenHistory)
-    }
-    async fn replay(
-        &self,
-        game: &GameRecord,
-        moves: &[MoveRecord],
-        songs: &mut SongCache,
-    ) -> Result<Chain, GameError> {
-        let opening = self.saved_song(songs, game.opening_recording_id).await?;
-        let mut chain = Chain::new(engine_song(&opening));
-        for saved in moves {
-            let song = self.saved_song(songs, saved.recording_id).await?;
-            let attempt = MoveAttempt {
-                song: engine_song(&song),
-                selected_credit: CreditId(saved.credit_id),
-            };
-            chain.apply(attempt).map_err(|_| GameError::BrokenHistory)?;
-        }
-        Ok(chain)
-    }
-    async fn view(
-        &self,
-        game: &GameRecord,
-        moves: &[MoveRecord],
-        songs: &mut SongCache,
-    ) -> Result<GameView, GameError> {
-        let opening = self.saved_song(songs, game.opening_recording_id).await?;
-        let mut previous = opening.clone();
-        let mut links = Vec::with_capacity(moves.len());
-        let mut used: HashMap<Uuid, u8> = HashMap::new();
-        let mut first_used: Vec<Credit> = Vec::new();
-
-        for (index, saved) in moves.iter().enumerate() {
-            let song = self.saved_song(songs, saved.recording_id).await?;
-            // The engine checked that the credit was on both songs when the move was
-            // made, so look on the new song first and the previous song second.
-            let credit = find_credit(&song, saved.credit_id)
-                .or_else(|| find_credit(&previous, saved.credit_id))
-                .ok_or(GameError::BrokenHistory)?;
-            let count = used.entry(saved.credit_id).or_insert(0);
-            *count += 1;
-            if *count == 1 {
-                first_used.push(credit.clone());
-            }
-            links.push(LinkView {
-                position: index as u32 + 1,
-                recording: song.summary.clone(),
-                credit,
-                uses_after: *count,
-            });
-            previous = song;
-        }
-
-        let credit_uses = first_used
-            .into_iter()
-            .map(|credit| {
-                let used = used.get(&credit.credit_id).copied().unwrap_or(0);
-                CreditUseView {
-                    credit,
-                    used,
-                    remaining: MAX_USES.saturating_sub(used),
-                }
-            })
-            .collect();
-        let accepted_links = match game.status {
-            GameStatus::Ended => game
-                .accepted_links
-                .map_or(links.len() as u32, |count| count as u32),
-            GameStatus::Active => links.len() as u32,
-        };
-
-        Ok(GameView {
-            id: game.id,
-            status: game.status,
-            opening: opening.summary,
-            links,
-            credit_uses,
-            accepted_links,
-            started_at: game.started_at,
-            ended_at: game.ended_at,
-        })
-    }
 }
 
-fn engine_song(song: &SongInfo) -> Song {
-    Song::new(
-        RecordingId(song.summary.id),
-        song.credits.iter().map(|credit| CreditId(credit.credit_id)),
-    )
+async fn game_view<C: SongCatalog>(
+    game: &GameRecord,
+    moves: &[MoveRecord],
+    songs: &mut Songs<'_, C>,
+) -> Result<GameView, GameError> {
+    let chain = songs
+        .chain_view(game.opening_recording_id, &saved_links(moves))
+        .await?;
+    let accepted_links = match game.status {
+        GameStatus::Ended => game
+            .accepted_links
+            .map_or(chain.links.len() as u32, |count| count as u32),
+        GameStatus::Active => chain.links.len() as u32,
+    };
+
+    Ok(GameView {
+        id: game.id,
+        status: game.status,
+        opening: chain.opening,
+        links: chain.links,
+        credit_uses: chain.credit_uses,
+        accepted_links,
+        started_at: game.started_at,
+        ended_at: game.ended_at,
+    })
 }
 
-fn find_credit(song: &SongInfo, credit_id: Uuid) -> Option<Credit> {
-    song.credits
+fn saved_links(moves: &[MoveRecord]) -> Vec<SavedLink> {
+    moves
         .iter()
-        .find(|credit| credit.credit_id == credit_id)
-        .cloned()
+        .map(|saved| SavedLink {
+            recording_id: saved.recording_id,
+            credit_id: saved.credit_id,
+        })
+        .collect()
 }

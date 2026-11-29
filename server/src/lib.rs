@@ -8,6 +8,7 @@ pub mod cookies;
 pub mod error;
 pub mod game_sessions;
 pub mod json;
+mod matches;
 
 use sqlx::{ConnectOptions, PgPool, postgres::PgPoolOptions};
 use std::time::Duration;

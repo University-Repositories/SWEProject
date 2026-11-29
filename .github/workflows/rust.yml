@@ -46,7 +46,7 @@ jobs:
         run: cargo test --verbose
       - name: Run database tests
         run: |
-          cargo test -p authentication -p server --test accounts --test games -- --ignored
+          cargo test -p authentication -p server --test accounts --test games --test matches -- --ignored
           cargo test -p data_management --test game_db_test
       - name: Check generated TypeScript types are committed
         run: |
