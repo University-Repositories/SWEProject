@@ -14,6 +14,7 @@ struct Inner {
     moves: HashMap<Uuid, Vec<MoveRecord>>,
     playable: Vec<Uuid>,
     conflict_on_add: bool,
+    ended_before_add: bool,
 }
 
 impl MemoryStore {
@@ -22,12 +23,10 @@ impl MemoryStore {
         store.inner.lock().unwrap().playable = ids.to_vec();
         store
     }
-
     fn saved_moves(&self, game_id: Uuid) -> Vec<MoveRecord> {
         let inner = self.inner.lock().unwrap();
         inner.moves.get(&game_id).cloned().unwrap_or_default()
     }
-
     fn saved_game(&self, game_id: Uuid) -> GameRecord {
         self.inner.lock().unwrap().games[&game_id].clone()
     }
@@ -53,19 +52,28 @@ impl GameStore for MemoryStore {
         inner.games.insert(game.id, game.clone());
         Ok(game)
     }
-
     async fn get(&self, game_id: Uuid) -> Result<Option<GameRecord>, RepoError> {
         Ok(self.inner.lock().unwrap().games.get(&game_id).cloned())
     }
-
     async fn list_moves(&self, game_id: Uuid) -> Result<Vec<MoveRecord>, RepoError> {
         Ok(self.saved_moves(game_id))
     }
-
-    async fn add_move(&self, new_move: NewMove) -> Result<(), RepoError> {
+    async fn add_move(&self, new_move: NewMove) -> Result<bool, RepoError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.conflict_on_add {
             return Err(RepoError::Conflict("moves_game_id_turn_number_key".into()));
+        }
+        if inner.ended_before_add
+            && let Some(game) = inner.games.get_mut(&new_move.game_id)
+        {
+            game.status = GameStatus::Ended;
+        }
+        let active = inner
+            .games
+            .get(&new_move.game_id)
+            .is_some_and(|game| game.status == GameStatus::Active);
+        if !active {
+            return Ok(false);
         }
         let moves = inner.moves.entry(new_move.game_id).or_default();
         if moves.iter().any(|m| m.turn_number == new_move.turn_number) {
@@ -77,27 +85,21 @@ impl GameStore for MemoryStore {
             recording_id: new_move.recording_id,
             credit_id: new_move.credit_id,
         });
-        Ok(())
+        Ok(true)
     }
-
-    async fn end(
-        &self,
-        game_id: Uuid,
-        accepted_links: i32,
-        ended_at: DateTime<Utc>,
-    ) -> Result<bool, RepoError> {
+    async fn end(&self, game_id: Uuid) -> Result<bool, RepoError> {
         let mut inner = self.inner.lock().unwrap();
+        let saved = inner.moves.get(&game_id).map_or(0, Vec::len) as i32;
         match inner.games.get_mut(&game_id) {
             Some(game) if game.status == GameStatus::Active => {
                 game.status = GameStatus::Ended;
-                game.accepted_links = Some(accepted_links);
-                game.ended_at = Some(ended_at);
+                game.accepted_links = Some(saved);
+                game.ended_at = Some(Utc::now());
                 Ok(true)
             }
             _ => Ok(false),
         }
     }
-
     async fn random_playable_recording(&self) -> Result<Option<Uuid>, RepoError> {
         Ok(self.inner.lock().unwrap().playable.first().copied())
     }
@@ -113,8 +115,7 @@ impl SongCatalog for MemoryCatalog {
     }
 }
 
-// Test catalog. Songs 1 to 5 all share credit 10, so 1 -> 2 -> 3 -> 4 uses it
-// three times and 5 would be its fourth use. Song 6 shares nothing with the others.
+// Test catalog. Songs 1 to 5 all share credit 10, so 1 -> 2 -> 3 -> 4 uses it three times and 5 would be its fourth use.
 
 fn song_id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -389,4 +390,16 @@ async fn a_turn_saved_by_another_request_returns_turn_taken() {
         .submit_move(player(), game.id, song_id(2), credit_id(10))
         .await;
     assert!(matches!(outcome, Err(GameError::TurnTaken)));
+}
+
+#[tokio::test]
+async fn a_move_that_lands_after_another_request_ended_the_game_returns_game_ended() {
+    let service = sessions(MemoryStore::default());
+    let game = started(&service).await;
+    service.store.inner.lock().unwrap().ended_before_add = true;
+    let outcome = service
+        .submit_move(player(), game.id, song_id(2), credit_id(10))
+        .await;
+    assert!(matches!(outcome, Err(GameError::GameEnded)));
+    assert!(service.store.saved_moves(game.id).is_empty());
 }
