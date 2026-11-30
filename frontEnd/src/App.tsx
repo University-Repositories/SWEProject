@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+﻿import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiRequestError, getCurrentUser } from './api/auth'
 import { getRecording, searchSongs } from './api/catalog'
@@ -6,6 +6,8 @@ import { checkMove, startChain } from './api/chain'
 import type { ChainMove } from './api/generated/ChainMove'
 import type { MoveRejectionCode } from './api/generated/MoveRejectionCode'
 import type { RecordingDetail } from './api/generated/RecordingDetail'
+import type { Report } from './api/generated/Report'
+import { createReport, listMyReports } from './api/reports'
 import './App.css'
 
 // Matches MAX_CREDIT_USES in the game engine.
@@ -18,7 +20,7 @@ type ChainCard = {
   song: RecordingDetail
   playerId: PlayerId
   playerName: string
-  linkedBy: { name: string; usesLeft: number } | null
+  linkedBy: { creditId: string; name: string; usesLeft: number } | null
 }
 
 // One credit entity on a song, with every role it has there.
@@ -93,6 +95,12 @@ function App() {
   const [isBusy, setIsBusy] = useState(false)
   const [chatInput, setChatInput] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [openReportKey, setOpenReportKey] = useState<string | null>(null)
+  const [reportDrafts, setReportDrafts] = useState<Record<string, string>>({})
+  const [reportErrors, setReportErrors] = useState<Record<string, string>>({})
+  const [submittingReportKey, setSubmittingReportKey] = useState<string | null>(null)
+  const [cardReports, setCardReports] = useState<Record<string, Report>>({})
+  const [reportsByCreditId, setReportsByCreditId] = useState<Record<string, Report>>({})
   const songListRef = useRef<HTMLDivElement>(null)
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const feedbackFrameRef = useRef<number | null>(null)
@@ -101,7 +109,6 @@ function App() {
   const currentSong = cards.length > 0 ? cards[0].song : null
   const currentCreditIds = new Set(currentSong?.credits.map((credit) => credit.creditId) ?? [])
 
-  // Check the session, then pick the opening song. ?start=<title> picks it by search.
   useEffect(() => {
     let cancelled = false
     async function beginGame() {
@@ -112,9 +119,19 @@ function App() {
         return
       }
       setPlayerName(user.username)
-      const recordingId = await startChain(startQuery)
+      const [recordingId, existingReports] = await Promise.all([
+        startChain(startQuery),
+        listMyReports().catch(() => [] as Report[]),
+      ])
       const opening = await getRecording(recordingId)
       if (cancelled) return
+      const byCredit: Record<string, Report> = {}
+      for (const report of existingReports) {
+        if (report.creditId && !byCredit[report.creditId]) {
+          byCredit[report.creditId] = report
+        }
+      }
+      setReportsByCreditId(byCredit)
       setOpeningId(opening.id)
       setCards([{ key: opening.id, song: opening, playerId: 'starting', playerName: '', linkedBy: null }])
       setMoves([])
@@ -140,7 +157,6 @@ function App() {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
     if (feedbackFrameRef.current !== null) cancelAnimationFrame(feedbackFrameRef.current)
   }, [])
-
   function showInputFeedback(kind: 'wrong' | 'valid') {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
     if (feedbackFrameRef.current !== null) cancelAnimationFrame(feedbackFrameRef.current)
@@ -170,7 +186,6 @@ function App() {
     showInputFeedback('wrong')
   }
 
-  // Step 1: find the song the player typed and show its credits.
   async function findSong(title: string) {
     setIsBusy(true)
     try {
@@ -191,7 +206,6 @@ function App() {
     }
   }
 
-  // Step 2: send the chain and the chosen credit to the server, which runs the game engine.
   async function chooseCredit(group: CreditGroup) {
     if (!candidate || !openingId || isBusy) return
     const next: ChainMove = { recordingId: candidate.id, creditId: group.creditId }
@@ -210,7 +224,7 @@ function App() {
             song: linkedSong,
             playerId: 'player-one',
             playerName,
-            linkedBy: { name: group.name, usesLeft },
+            linkedBy: { creditId: group.creditId, name: group.name, usesLeft },
           },
           ...current,
         ])
@@ -227,6 +241,44 @@ function App() {
       handleRequestError(error)
     } finally {
       setIsBusy(false)
+    }
+  }
+
+  async function submitLinkReport(event: FormEvent<HTMLFormElement>, card: ChainCard) {
+    event.preventDefault()
+    if (!card.linkedBy || submittingReportKey) return
+
+    const explanation = (reportDrafts[card.key] ?? '').trim()
+    if (!explanation) {
+      setReportErrors((current) => ({
+        ...current,
+        [card.key]: 'Enter a short explanation for why this link should be reviewed.',
+      }))
+      return
+    }
+
+    setSubmittingReportKey(card.key)
+    setReportErrors((current) => ({ ...current, [card.key]: '' }))
+    try {
+      const saved = await createReport({
+        creditId: card.linkedBy.creditId,
+        explanation,
+      })
+      setCardReports((current) => ({ ...current, [card.key]: saved }))
+      setReportsByCreditId((current) => ({ ...current, [card.linkedBy!.creditId]: saved }))
+      setOpenReportKey(null)
+      setReportDrafts((current) => ({ ...current, [card.key]: '' }))
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401) {
+        setStatus('signed-out')
+        return
+      }
+      setReportErrors((current) => ({
+        ...current,
+        [card.key]: 'Could not submit report. Try again.',
+      }))
+    } finally {
+      setSubmittingReportKey(null)
     }
   }
 
@@ -249,7 +301,6 @@ function App() {
     ])
     setChatInput('')
   }
-
   return (
     <main className="game-page">
       <header className="game-title">
@@ -360,39 +411,99 @@ function App() {
               )}
 
               <div className="song-list" ref={songListRef} aria-live="polite">
-                {cards.map((card, index) => (
-                  <div className="song-entry" key={card.key}>
-                    <article className={`song-card song-card--${card.playerId}`}>
-                      <div className="song-credit">
-                        <span id={`song-player-${card.key}`} className={`player-tag player-tag--${card.playerId}`}>
-                          {playerLabels[card.playerId]}
-                        </span>
-                        <span
-                          id={`song-player-name-${card.key}`}
-                          className="song-player-name"
-                          aria-label={card.playerName || 'No player assigned'}
-                        >
-                          {card.playerName}
-                        </span>
-                      </div>
-                      <img className="album-art" src={albumImage} alt={`${card.song.title} album artwork`} />
-                      <div className="song-details">
-                        <p className="song-label">
-                          {card.linkedBy
-                            ? `LINKED BY ${card.linkedBy.name.toUpperCase()} · ${card.linkedBy.usesLeft} LEFT`
-                            : 'TRACK CONNECTION'}
-                        </p>
-                        <h2>{card.song.title}</h2>
-                        <p className="song-year"><span>YEAR</span>{card.song.year ?? 'Unknown'}</p>
-                        <p className="song-artist"><span>ARTIST</span>{card.song.artistName}</p>
-                        <p className="song-credits"><span>CREDITS</span>{describeCredits(card.song)}</p>
-                      </div>
-                    </article>
-                    {index < cards.length - 1 && (
-                      <div className="song-connector" aria-hidden="true"><span /></div>
-                    )}
-                  </div>
-                ))}
+                {cards.map((card, index) => {
+                  const existingReport =
+                    cardReports[card.key] ??
+                    (card.linkedBy ? reportsByCreditId[card.linkedBy.creditId] : undefined)
+                  const isReportOpen = openReportKey === card.key
+                  const isSubmittingReport = submittingReportKey === card.key
+
+                  return (
+                    <div className="song-entry" key={card.key}>
+                      <article className={`song-card song-card--${card.playerId}`}>
+                        <div className="song-credit">
+                          <span id={`song-player-${card.key}`} className={`player-tag player-tag--${card.playerId}`}>
+                            {playerLabels[card.playerId]}
+                          </span>
+                          <span
+                            id={`song-player-name-${card.key}`}
+                            className="song-player-name"
+                            aria-label={card.playerName || 'No player assigned'}
+                          >
+                            {card.playerName}
+                          </span>
+                          {card.linkedBy && (
+                            existingReport ? (
+                              <span
+                                className={`link-report-status link-report-status--${existingReport.status}`}
+                                role="status"
+                              >
+                                REPORT {existingReport.status.toUpperCase()}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="link-report-button"
+                                onClick={() => {
+                                  setOpenReportKey((current) => (current === card.key ? null : card.key))
+                                  setReportErrors((current) => ({ ...current, [card.key]: '' }))
+                                }}
+                              >
+                                {isReportOpen ? 'Cancel' : 'Report'}
+                              </button>
+                            )
+                          )}
+                        </div>
+                        <img className="album-art" src={albumImage} alt={`${card.song.title} album artwork`} />
+                        <div className="song-details">
+                          <p className="song-label">
+                            {card.linkedBy
+                              ? `LINKED BY ${card.linkedBy.name.toUpperCase()} · ${card.linkedBy.usesLeft} LEFT`
+                              : 'TRACK CONNECTION'}
+                          </p>
+                          <h2>{card.song.title}</h2>
+                          <p className="song-year"><span>YEAR</span>{card.song.year ?? 'Unknown'}</p>
+                          <p className="song-artist"><span>ARTIST</span>{card.song.artistName}</p>
+                          <p className="song-credits"><span>CREDITS</span>{describeCredits(card.song)}</p>
+                          {card.linkedBy && isReportOpen && !existingReport && (
+                            <form
+                              className="link-report-form"
+                              onSubmit={(event) => void submitLinkReport(event, card)}
+                            >
+                              <label className="visually-hidden" htmlFor={`report-input-${card.key}`}>
+                                Report explanation for {card.linkedBy.name}
+                              </label>
+                              <input
+                                id={`report-input-${card.key}`}
+                                type="text"
+                                placeholder={`Why is ${card.linkedBy.name} questionable?`}
+                                value={reportDrafts[card.key] ?? ''}
+                                disabled={isSubmittingReport}
+                                onChange={(event) =>
+                                  setReportDrafts((current) => ({
+                                    ...current,
+                                    [card.key]: event.target.value,
+                                  }))
+                                }
+                              />
+                              <button type="submit" disabled={isSubmittingReport}>
+                                {isSubmittingReport ? 'Sending…' : 'Send Report'}
+                              </button>
+                              {reportErrors[card.key] && (
+                                <p className="link-report-error" role="alert">
+                                  {reportErrors[card.key]}
+                                </p>
+                              )}
+                            </form>
+                          )}
+                        </div>
+                      </article>
+                      {index < cards.length - 1 && (
+                        <div className="song-connector" aria-hidden="true"><span /></div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             </>
           )}

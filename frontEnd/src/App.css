@@ -734,3 +734,75 @@
     padding: 0 11px;
   }
 }
+
+.link-report-button {
+  padding: 2px 7px;
+  border: 1px solid #3c3e4b;
+  border-radius: 5px;
+  background: #171923;
+  color: #b7b9c4;
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.link-report-button:hover {
+  border-color: #a87cff;
+  color: #f5f4f7;
+}
+
+.link-report-status {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.link-report-status--open {
+  border: 1px solid #8a6d2b;
+  background: #272011;
+  color: #f6cd61;
+}
+
+.link-report-status--resolved {
+  border: 1px solid #2e6b4f;
+  background: #11241c;
+  color: #6df0b0;
+}
+
+.link-report-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #292b35;
+}
+
+.link-report-form input {
+  flex: 1 1 200px;
+  padding: 7px 10px;
+  border: 1px solid #353742;
+  border-radius: 6px;
+  background: #0b0c11;
+  color: #f5f4f7;
+  font-size: 12px;
+}
+
+.link-report-form button {
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: #c5fa57;
+  color: #0b0c0e;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.link-report-error {
+  flex: 1 0 100%;
+  margin: 0;
+  color: #ff686e;
+  font-size: 11px;
+}
