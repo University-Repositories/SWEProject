@@ -75,7 +75,7 @@ async fn save_report(
     }
 
     let mut tx = pool.begin().await.map_err(|_| ApiError::internal())?;
-    // i want move reports from players who were in that game
+    // check the acct played in this game before saving the report
     if let Some(id) = input.move_id {
         let found = sqlx::query_scalar::<_, Uuid>(
             "SELECT m.id FROM moves m JOIN game_players p ON p.game_id = m.game_id
@@ -251,7 +251,7 @@ async fn resolve(
         Decision::Dismissed => "dismissed",
     };
 
-    // checking status here keeps two mods from resolving the same report
+    // only one mod should be able to resolve this
     let row = sqlx::query_as::<_, ReportRow>(
         "UPDATE reports SET status = 'resolved', decision = $2,
              resolution_reason = $3, reviewer_id = $4, resolved_at = now()

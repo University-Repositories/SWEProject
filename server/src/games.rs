@@ -31,7 +31,7 @@ pub(crate) fn request_id(id: &str) -> Result<Uuid, ApiError> {
 }
 
 fn sessions(state: AppState) -> PgGameSessions {
-    // i want the routes to use the shared db store
+    // use the shared db store here
     PgGameSessions::from_pool(state.pool)
 }
 
