@@ -276,13 +276,13 @@ async fn test_catalog_search_misspelled_title_matches() {
         "Expected Bohemian Rhapsody in search results for 'bohem'"
     );
 
-    // Misspelled artist name also matches
-    let results_artist = CatalogRepo::search_with_executor(&mut *tx, "queeen", 10)
+    // Only titles are searched, so the artist name does not find it
+    let results_artist = CatalogRepo::search_with_executor(&mut *tx, "queen", 10)
         .await
         .unwrap();
     assert!(
-        results_artist.iter().any(|r| r.id == rec_id),
-        "Expected Queen in search results for 'queeen'"
+        !results_artist.iter().any(|r| r.id == rec_id),
+        "Search must match song titles only, not 'Queen' the artist"
     );
 
     tx.rollback().await.unwrap();

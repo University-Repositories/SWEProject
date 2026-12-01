@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/", post(create))
+        .route("/", post(create).get(mine))
         .route("/{id}", get(read))
         .route_layer(middleware::from_fn_with_state(state, require_session))
 }
@@ -117,6 +117,23 @@ async fn save_report(
     .map_err(|_| ApiError::internal())?;
     tx.commit().await.map_err(|_| ApiError::internal())?;
     Ok(row)
+}
+
+async fn mine(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<Vec<Report>>, ApiError> {
+    let rows = sqlx::query_as::<_, ReportRow>(
+        "SELECT id, reporter_id, move_id, credit_id, explanation, status, resolution_reason,
+                reviewer_id, created_at, resolved_at, decision
+         FROM reports WHERE reporter_id = $1
+         ORDER BY created_at DESC, id DESC LIMIT 50",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal())?;
+    Ok(Json(rows.into_iter().map(Report::from).collect()))
 }
 
 async fn read(

@@ -200,7 +200,7 @@ async fn recording_route_handles_missing_and_known_ids() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(body["summary"]["id"], known_id.to_string());
+    assert_eq!(body["id"], known_id.to_string());
     let credits = body["credits"].as_array().unwrap();
     assert!(!credits.is_empty());
     assert!(credits[0]["creditId"].is_string());
