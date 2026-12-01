@@ -10,7 +10,7 @@ use game_engine::{
     CreditId, EndReason, Match, MatchOutcome, MatchSnapshot, MoveAttempt, MoveRejection, PlayerId,
     STARTING_LIVES, SubmitRejection, Turn,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::history::{HistoryError, SavedLink, Songs, engine_song};
@@ -148,9 +148,55 @@ impl MatchSessions {
         player_one: Uuid,
         player_two: Uuid,
     ) -> Result<MatchView, MatchError> {
-        let game = self.create_waiting(player_one).await?;
-        self.start(&game, player_two).await?;
-        self.get_state(player_one, game.id).await
+        let mut tx = self.pool.begin().await.map_err(RepoError::from_sqlx)?;
+        let match_id = self
+            .start_matched_with_tx(&mut tx, player_one, player_two)
+            .await?;
+        tx.commit().await.map_err(RepoError::from_sqlx)?;
+        self.get_state(player_one, match_id).await
+    }
+    /// Starts the match inside the caller's transaction so it commits or rolls back
+    /// together with the queue rows. Nothing is visible until that commit, so only the id
+    /// comes back and the caller reads the state afterwards.
+    pub async fn start_matched_with_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        player_one: Uuid,
+        player_two: Uuid,
+    ) -> Result<Uuid, MatchError> {
+        if player_one == player_two {
+            return Err(MatchError::AlreadyInMatch);
+        }
+        for player in [player_one, player_two] {
+            let current =
+                MatchRepo::find_user_waiting_or_active_match_with_executor(&mut **tx, player)
+                    .await?;
+            if current.is_some() {
+                return Err(MatchError::AlreadyInMatch);
+            }
+        }
+        let opening = CatalogRepo::random_playable_recording_with_executor(&mut **tx)
+            .await?
+            .ok_or(MatchError::NoPlayableSongs)?;
+
+        let game = GameRepo::create_match_with_tx(tx, player_one, player_two, opening).await?;
+        let deadline = time_from_ms(now_ms() + self.turn_ms());
+        let started = MatchRepo::save_match_with_executor(
+            &mut **tx,
+            game.id,
+            game.version,
+            "active",
+            Some(player_one),
+            1,
+            Some(deadline),
+            None,
+            None,
+        )
+        .await?;
+        if !started {
+            return Err(MatchError::MatchFull);
+        }
+        Ok(game.id)
     }
     pub async fn current(&self, user_id: Uuid) -> Result<MatchView, MatchError> {
         let game = self

@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use server::{
     app::{AppState, router},
     config::Config,
+    game_sessions::{MatchError, MatchSessions},
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -25,6 +27,12 @@ struct TestApp {
 struct Player {
     id: String,
     cookie: String,
+}
+
+impl Player {
+    fn uuid(&self) -> Uuid {
+        Uuid::parse_str(&self.id).unwrap()
+    }
 }
 
 impl TestApp {
@@ -190,6 +198,30 @@ impl TestApp {
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+    fn sessions(&self) -> MatchSessions {
+        MatchSessions::new(self.pool.clone(), Duration::from_secs(TURN_SECONDS as u64))
+    }
+    async fn queue(&self, players: &[&Player]) {
+        for player in players {
+            sqlx::query("INSERT INTO match_queue (user_id) VALUES ($1)")
+                .bind(player.uuid())
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+    }
+    async fn queued(&self) -> Vec<Uuid> {
+        sqlx::query_scalar("SELECT user_id FROM match_queue ORDER BY user_id")
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+    async fn game_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM games")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
     async fn finish(self) {
         self.pool.close().await;
@@ -658,5 +690,129 @@ async fn two_polls_at_once_apply_a_timeout_once() {
         first["version"].as_i64(),
         started["version"].as_i64().map(|v| v + 1)
     );
+    app.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn a_queue_match_starts_with_both_players_and_no_invite_code() {
+    let app = TestApp::new().await;
+    let alice = app.player("alice").await;
+    let bob = app.player("bob").await;
+    let started = app
+        .sessions()
+        .start_matched(alice.uuid(), bob.uuid())
+        .await
+        .unwrap();
+
+    let (status, current) = app
+        .call("GET", "/api/matches/current", None, Some(&alice))
+        .await;
+    assert_eq!(status, 200, "{current}");
+    assert_eq!(current["id"], started.id.to_string());
+    assert_eq!(current["status"], "active");
+    assert_eq!(current["turnNumber"], 1);
+    assert!(current["inviteCode"].is_null());
+    assert_eq!(lives(&current), vec![3, 3]);
+    assert_eq!(whose_turn(&current), Some(alice.id.as_str()));
+    let (status, bobs) = app
+        .call("GET", "/api/matches/current", None, Some(&bob))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(bobs["id"], current["id"]);
+
+    let (status, moved) = app
+        .submit(&alice, &current, 1, unplayed(&current), SHARED)
+        .await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(moved["accepted"], true);
+    assert_eq!(whose_turn(&moved["state"]), Some(bob.id.as_str()));
+    app.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn a_failed_queue_start_leaves_both_players_queued() {
+    let app = TestApp::new().await;
+    let alice = app.player("alice").await;
+    let bob = app.player("bob").await;
+    app.create(&bob).await;
+    app.queue(&[&alice, &bob]).await;
+
+    let mut tx = app.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM match_queue WHERE user_id = ANY($1)")
+        .bind(vec![alice.uuid(), bob.uuid()])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let failed = app
+        .sessions()
+        .start_matched_with_tx(&mut tx, alice.uuid(), bob.uuid())
+        .await;
+    assert!(
+        matches!(failed, Err(MatchError::AlreadyInMatch)),
+        "{failed:?}"
+    );
+    drop(tx);
+
+    let mut expected = vec![alice.uuid(), bob.uuid()];
+    expected.sort();
+    assert_eq!(app.queued().await, expected);
+    assert_eq!(app.game_count().await, 1);
+    let (status, _) = app
+        .call("GET", "/api/matches/current", None, Some(&alice))
+        .await;
+    assert_eq!(status, 404);
+    app.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn a_queue_match_is_only_saved_when_the_caller_commits() {
+    let app = TestApp::new().await;
+    let alice = app.player("alice").await;
+    let bob = app.player("bob").await;
+    let sessions = app.sessions();
+
+    let mut tx = app.pool.begin().await.unwrap();
+    sessions
+        .start_matched_with_tx(&mut tx, alice.uuid(), bob.uuid())
+        .await
+        .unwrap();
+    let (status, _) = app
+        .call("GET", "/api/matches/current", None, Some(&alice))
+        .await;
+    assert_eq!(status, 404);
+    tx.rollback().await.unwrap();
+    assert_eq!(app.game_count().await, 0);
+
+    let mut tx = app.pool.begin().await.unwrap();
+    let match_id = sessions
+        .start_matched_with_tx(&mut tx, alice.uuid(), bob.uuid())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, current) = app
+        .call("GET", "/api/matches/current", None, Some(&bob))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(current["id"], match_id.to_string());
+    app.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn a_player_cannot_be_queue_matched_with_themselves() {
+    let app = TestApp::new().await;
+    let alice = app.player("alice").await;
+    let result = app
+        .sessions()
+        .start_matched(alice.uuid(), alice.uuid())
+        .await;
+    assert!(
+        matches!(result, Err(MatchError::AlreadyInMatch)),
+        "{result:?}"
+    );
+    assert_eq!(app.game_count().await, 0);
     app.finish().await;
 }
