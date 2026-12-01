@@ -2,7 +2,9 @@
 
 `expand_catalog.py` looks up every `title | artist` line in `seed_songs.txt` on MusicBrainz and adds the songs to `../data/musicbrainz_subset.json`, the file `catalog_import` loads. For each song it keeps the artists, features, the original album, up to 3 producers and up to 4 writers. A credit that already exists keeps its id, so new songs link to the old ones, and a new song that shares no credit with any other song is dropped because nobody could link to it.
 
-MusicBrainz allows one request a second, so the full seed list takes a few hours. Every answer is cached, so a second run skips what the first one already fetched.
+The first part of `seed_songs.txt` is a hand-picked list. The rest is every Billboard Hot 100 top 10 hit that wasn't already listed, taken from the chart history in [utdata/rwd-billboard-data](https://github.com/utdata/rwd-billboard-data), most popular first in each decade.
+
+MusicBrainz allows one request a second, so each new song takes about 6 seconds and the whole list takes longer than one Actions run allows. Every answer is cached, so a second run skips what the first one already fetched and carries on from there.
 
 ## Option 1: GitHub Actions (no laptop needed)
 
