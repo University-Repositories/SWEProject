@@ -33,7 +33,10 @@ impl ApiError {
             | ApiErrorCode::MatchFull
             | ApiErrorCode::AlreadyInMatch
             | ApiErrorCode::NotYourTurn
-            | ApiErrorCode::StaleTurn => StatusCode::CONFLICT,
+            | ApiErrorCode::StaleTurn
+            | ApiErrorCode::TurnTaken
+            | ApiErrorCode::ReportResolved => StatusCode::CONFLICT,
+            ApiErrorCode::Forbidden => StatusCode::FORBIDDEN,
             ApiErrorCode::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ApiErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -133,6 +136,9 @@ mod tests {
             (ApiErrorCode::NotFound, 404),
             (ApiErrorCode::UsernameTaken, 409),
             (ApiErrorCode::GameEnded, 409),
+            (ApiErrorCode::TurnTaken, 409),
+            (ApiErrorCode::ReportResolved, 409),
+            (ApiErrorCode::Forbidden, 403),
             (ApiErrorCode::UnsupportedMediaType, 415),
             (ApiErrorCode::Internal, 500),
         ] {
