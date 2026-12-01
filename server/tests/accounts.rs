@@ -782,3 +782,32 @@ async fn edits_only_the_signed_in_profile_and_keeps_it_after_login() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn lists_only_your_own_reports_newest_first() {
+    let (db, cookie) = game_test().await;
+    let app = &db.app;
+    let player = Some(cookie.as_str());
+    let other_cookie = login_player(app, "Other").await;
+    let other = Some(other_cookie.as_str());
+    let reports = "/api/reports";
+    api(app, "GET", reports, None, None, 401).await;
+    let report = |explanation: &str| Some(json!({"creditId": CREDIT, "explanation": explanation}));
+    let first = api(app, "POST", reports, report("first"), player, 201).await;
+    let second = api(app, "POST", reports, report("second"), player, 201).await;
+    api(app, "POST", reports, report("not mine"), other, 201).await;
+
+    let mine = api(app, "GET", reports, None, player, 200).await;
+    let ids: Vec<&Value> = mine.as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, vec![&second["id"], &first["id"]]);
+    assert!(
+        mine.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "open")
+    );
+    let theirs = api(app, "GET", reports, None, other, 200).await;
+    assert_eq!(theirs.as_array().unwrap().len(), 1);
+    db.finish().await;
+}

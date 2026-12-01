@@ -1,27 +1,19 @@
-﻿import { useEffect, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { describeAuthError, getCurrentUser, login, logout, register } from './api/auth'
+import { startGame } from './api/games'
+import type { MatchState } from './api/generated/MatchState'
+import type { ProfileRecord } from './api/generated/ProfileRecord'
 import type { User } from './api/generated/User'
+import { createMatch, getCurrentMatch, joinMatch } from './api/matches'
+import { getProfile } from './api/profiles'
+import { errorMessage } from './lib/messages'
 import './Home.css'
-
-type LandingStats = {
-  liveBattles: number
-  globalConnections: number
-  syncLatency: string
-  longestChain: number
-}
-
-function getLandingStats(): LandingStats {
-  return {
-    liveBattles: 128,
-    globalConnections: 2048,
-    syncLatency: '24 ms',
-    longestChain: 37,
-  }
-}
 
 function Home() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const askedToSignIn = (location.state as { signIn?: boolean } | null)?.signIn === true
   const [isSignInOpen, setIsSignInOpen] = useState(false)
   const [lobbyCode, setLobbyCode] = useState('')
   const [username, setUsername] = useState('')
@@ -29,14 +21,19 @@ function Home() {
   const [user, setUser] = useState<User | null>(null)
   const [authError, setAuthError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const stats = getLandingStats()
+  const [currentMatch, setCurrentMatch] = useState<MatchState | null>(null)
+  const [record, setRecord] = useState<ProfileRecord | null>(null)
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
 
   // On page load, ask the server whether the session cookie is still valid.
   useEffect(() => {
     let cancelled = false
     getCurrentUser()
       .then((current) => {
-        if (!cancelled) setUser(current)
+        if (cancelled) return
+        setUser(current)
+        if (!current && askedToSignIn) setIsSignInOpen(true)
       })
       .catch(() => {
         if (!cancelled) setUser(null)
@@ -44,15 +41,29 @@ function Home() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [askedToSignIn])
 
-  function handleSettings() {
-    console.log('[Beat4Beat] Settings button clicked')
-  }
-
-  function handleCreateLobby() {
-    console.log('[Beat4Beat] Create lobby clicked')
-  }
+  useEffect(() => {
+    if (!user) {
+      setCurrentMatch(null)
+      setRecord(null)
+      return
+    }
+    let cancelled = false
+    getCurrentMatch()
+      .then((match) => {
+        if (!cancelled) setCurrentMatch(match)
+      })
+      .catch(() => {})
+    getProfile(user.username)
+      .then((profile) => {
+        if (!cancelled) setRecord(profile.record)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [user])
 
   function openSignIn() {
     setAuthError('')
@@ -73,7 +84,7 @@ function Home() {
       await action()
       const current = await getCurrentUser()
       if (!current) {
-        setAuthError('Signed in, but no session was saved. Check that the server and dev proxy are running.')
+        setAuthError('Signed in, but no session was saved. Check that the server is running.')
         return
       }
       setUser(current)
@@ -108,14 +119,43 @@ function Home() {
     setUser(null)
   }
 
-  function handleJoinLobby(code: string) {
-    console.log('[Beat4Beat] Join lobby requested', { code })
+  // Every play option needs a session, so signed-out players get the sign-in dialog first.
+  async function play(action: () => Promise<string>) {
+    if (!user) {
+      openSignIn()
+      return
+    }
+    if (busy) return
+    setBusy(true)
+    setActionError('')
+    try {
+      navigate(await action())
+    } catch (error) {
+      setActionError(errorMessage(error))
+      getCurrentMatch()
+        .then(setCurrentMatch)
+        .catch(() => {})
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function handleQuickQueue() {
-    const gameCode = Math.floor(100000 + Math.random() * 900000)
-    console.log('[Beat4Beat] Quick queue started', { gameCode })
-    navigate(`/game/${gameCode}`)
+  function handleSolo() {
+    void play(async () => `/solo/${(await startGame()).id}`)
+  }
+
+  function handleCreateMatch() {
+    void play(async () => `/match/${(await createMatch()).id}`)
+  }
+
+  function handleJoin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const code = lobbyCode.trim()
+    if (user && code.length === 0) {
+      setActionError('Type the 6-character code your friend sent you.')
+      return
+    }
+    void play(async () => `/match/${(await joinMatch(code)).id}`)
   }
 
   return (
@@ -125,18 +165,22 @@ function Home() {
           <span>Beat4Beat</span>
         </a>
         <nav className="header-actions" aria-label="Main navigation">
+          <Link className="header-link" to="/search">
+            Catalog
+          </Link>
+          {user && (
+            <Link className="header-link" to={`/profile/${encodeURIComponent(user.username)}`}>
+              Profile
+            </Link>
+          )}
           {user?.role === 'moderator' && (
-            <Link className="settings-button" to="/moderation">
+            <Link className="header-link" to="/moderation">
               Moderator
             </Link>
           )}
-          <button className="settings-button" type="button" onClick={handleSettings}>
-            <span aria-hidden="true">⚙</span>
-            Settings
-          </button>
           {user ? (
             <>
-              <span className="signed-in-name">{user.username}</span>
+              <span className="signed-in-name">{user.displayName ?? user.username}</span>
               <button className="sign-in-button" type="button" onClick={() => void handleLogout()}>
                 Log out
               </button>
@@ -154,8 +198,8 @@ function Home() {
           <p className="season-label"><span /> Season 1: The Play Button</p>
           <h1 id="home-title">Connect the Tracks,<br />Rule the Playlist.</h1>
           <p className="hero-description">
-            Link songs by author, genre, and other attributes in a high-speed PVP
-            battle. One wrong beat, and you chain breaks.
+            Link songs through the artists, producers, writers and albums they share. Every credit
+            only works three times, and a turn that runs out costs a life.
           </p>
           <div className="hero-rule" aria-hidden="true">
             <span />
@@ -164,61 +208,101 @@ function Home() {
           </div>
         </section>
 
+        {currentMatch && (
+          <section className="resume-banner" aria-live="polite">
+            <span>
+              {currentMatch.status === 'waiting'
+                ? `Your match is waiting for an opponent (code ${currentMatch.inviteCode ?? ''}).`
+                : 'You have a match in progress.'}
+            </span>
+            <Link className="resume-link" to={`/match/${currentMatch.id}`}>
+              Resume <span aria-hidden="true">→</span>
+            </Link>
+          </section>
+        )}
+
+        {actionError && (
+          <p className="home-error" role="alert">
+            {actionError}
+          </p>
+        )}
+
         <section className="lobby-options" aria-label="Choose how to play">
-          <button className="mode-card create-card" type="button" onClick={handleCreateLobby}>
+          <button className="mode-card create-card" type="button" disabled={busy} onClick={handleCreateMatch}>
             <span className="card-icon create-icon" aria-hidden="true">＋</span>
-            <span className="mode-title">CREATE LOBBY</span>
-            <span className="mode-subtitle">Host a private session<br />with friends.</span>
+            <span className="mode-title">CREATE MATCH</span>
+            <span className="mode-subtitle">Get a code and play<br />a friend head to head.</span>
             <span className="card-action">SET UP A GAME <span aria-hidden="true">↗</span></span>
           </button>
 
-          <button className="mode-card quick-card" type="button" onClick={handleQuickQueue}>
+          <button className="mode-card quick-card" type="button" disabled={busy} onClick={handleSolo}>
             <span className="play-icon" aria-hidden="true"><span /></span>
-            <span className="mode-title">QUICK QUEUE</span>
-            <span className="mode-subtitle">RANKED MATCH MAKING</span>
-            <span className="card-action">FIND YOUR MATCH <span aria-hidden="true">↗</span></span>
+            <span className="mode-title">SOLO RUN</span>
+            <span className="mode-subtitle">HOW LONG CAN YOUR CHAIN GET?</span>
+            <span className="card-action">START PLAYING <span aria-hidden="true">↗</span></span>
           </button>
 
-          <form
-            className="mode-card join-card"
-            onSubmit={(event) => {
-              event.preventDefault()
-              handleJoinLobby(lobbyCode)
-            }}
-          >
+          <form className="mode-card join-card" onSubmit={handleJoin}>
             <span className="card-icon join-icon" aria-hidden="true">↗</span>
-            <span className="mode-title">JOIN LOBBY</span>
-            <label className="visually-hidden" htmlFor="lobby-code">Lobby code</label>
+            <span className="mode-title">JOIN MATCH</span>
+            <label className="visually-hidden" htmlFor="lobby-code">Invite code</label>
             <input
               id="lobby-code"
               className="lobby-code-input"
               type="text"
               placeholder="Enter Code..."
+              autoComplete="off"
+              maxLength={12}
               value={lobbyCode}
               onChange={(event) => setLobbyCode(event.target.value)}
             />
-            <button className="join-submit" type="submit">JOIN <span aria-hidden="true">→</span></button>
+            <button className="join-submit" type="submit" disabled={busy}>
+              JOIN <span aria-hidden="true">→</span>
+            </button>
           </form>
         </section>
 
-        <section className="live-stats" aria-label="Live game statistics">
-          <div className="stat-item">
-            <span className="stat-value">{stats.liveBattles.toLocaleString()}</span>
-            <span className="stat-label">LIVE BATTLES</span>
-          </div>
-          <div className="stat-item">
-            <span className="stat-value">{stats.globalConnections.toLocaleString()}</span>
-            <span className="stat-label">GLOBAL CONNECTIONS</span>
-          </div>
-          <div className="stat-item">
-            <span className="stat-value">{stats.syncLatency}</span>
-            <span className="stat-label">SYNC LATENCY</span>
-          </div>
-          <div className="stat-item">
-            <span className="stat-value">{stats.longestChain}</span>
-            <span className="stat-label">LONGEST CHAIN</span>
-          </div>
-        </section>
+        {user && record ? (
+          <section className="live-stats" aria-label="Your record">
+            <div className="stat-item">
+              <span className="stat-value">{record.bestSoloChain}</span>
+              <span className="stat-label">BEST SOLO CHAIN</span>
+            </div>
+            <div className="stat-item">
+              <span className="stat-value">{record.matchesWon}</span>
+              <span className="stat-label">MATCHES WON</span>
+            </div>
+            <div className="stat-item">
+              <span className="stat-value">{record.matchesLost}</span>
+              <span className="stat-label">MATCHES LOST</span>
+            </div>
+            <div className="stat-item">
+              <Link className="stat-value stat-link" to={`/profile/${encodeURIComponent(user.username)}`}>
+                →
+              </Link>
+              <span className="stat-label">FULL HISTORY</span>
+            </div>
+          </section>
+        ) : (
+          <section className="live-stats" aria-label="How to play">
+            <div className="stat-item">
+              <span className="stat-value">1</span>
+              <span className="stat-label">START FROM A SONG</span>
+            </div>
+            <div className="stat-item">
+              <span className="stat-value">2</span>
+              <span className="stat-label">NAME A SONG THAT SHARES A CREDIT</span>
+            </div>
+            <div className="stat-item">
+              <span className="stat-value">3×</span>
+              <span className="stat-label">EACH CREDIT LINKS THREE TIMES</span>
+            </div>
+            <div className="stat-item">
+              <span className="stat-value">3 ♥</span>
+              <span className="stat-label">LIVES IN A MATCH</span>
+            </div>
+          </section>
+        )}
       </main>
 
       {isSignInOpen && (

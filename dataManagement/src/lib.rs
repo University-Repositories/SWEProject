@@ -490,10 +490,10 @@ impl CatalogRepo {
             r#"
             SELECT id, title, artist_name, year, release_id
             FROM recordings
-            WHERE $1 <% title OR $1 <% artist_name
+            WHERE $1 <% title
             ORDER BY
-                GREATEST(word_similarity($1, title), word_similarity($1, artist_name)) DESC,
-                GREATEST(similarity(title, $1), similarity(artist_name, $1)) DESC,
+                word_similarity($1, title) DESC,
+                similarity(title, $1) DESC,
                 year ASC NULLS LAST,
                 id ASC
             LIMIT $2

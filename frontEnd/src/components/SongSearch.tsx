@@ -49,7 +49,7 @@ export function CoverArt({
 export function SongSearch({
   onSelect,
   onUnauthorized,
-  placeholder = 'Search by song title or artist...',
+  placeholder = 'Search by song title...',
   disabled = false,
   autoFocus = false,
 }: SongSearchProps) {
