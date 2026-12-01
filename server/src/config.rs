@@ -1,4 +1,4 @@
-use std::{env, error::Error, fmt, net::SocketAddr, time::Duration};
+use std::{env, error::Error, fmt, net::SocketAddr, path::PathBuf, time::Duration};
 
 #[derive(Clone)]
 pub struct Config {
@@ -7,6 +7,7 @@ pub struct Config {
     pub cookie_secure: bool,
     pub bind_address: SocketAddr,
     pub turn_length: Duration,
+    pub static_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,11 +48,19 @@ impl Config {
             Some("false") => false,
             _ => return Err(ConfigError("COOKIE_SECURE must be true or false")),
         };
-        // default addr stays local
-        let bind_address = lookup("BIND_ADDRESS")
-            .unwrap_or_else(|| "127.0.0.1:3000".into())
-            .parse()
-            .map_err(|_| ConfigError("BIND_ADDRESS must be a socket address"))?;
+        // default addr stays local, hosts like cloud run hand over PORT instead
+        let bind_address = match (lookup("BIND_ADDRESS"), lookup("PORT")) {
+            (Some(address), _) => address
+                .parse()
+                .map_err(|_| ConfigError("BIND_ADDRESS must be a socket address"))?,
+            (None, Some(port)) => port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .map(|port| SocketAddr::from(([0, 0, 0, 0], port)))
+                .ok_or(ConfigError("PORT must be a port number"))?,
+            (None, None) => SocketAddr::from(([127, 0, 0, 1], 3000)),
+        };
         let turn_seconds = match lookup("TURN_SECONDS") {
             None => 45,
             Some(value) => value
@@ -62,12 +71,17 @@ impl Config {
                     "TURN_SECONDS must be a whole number from 1 to 3600",
                 ))?,
         };
+        // the built frontend is served from here when set, otherwise only /api exists
+        let static_dir = lookup("STATIC_DIR")
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             database_url,
             session_ttl: Duration::from_secs(seconds),
             cookie_secure,
             bind_address,
             turn_length: Duration::from_secs(turn_seconds),
+            static_dir,
         })
     }
 }
@@ -99,6 +113,37 @@ mod tests {
         assert!(!config.cookie_secure);
         assert_eq!(config.bind_address.to_string(), "127.0.0.1:3000");
         assert_eq!(config.turn_length, Duration::from_secs(45));
+        assert_eq!(config.static_dir, None);
+    }
+
+    #[test]
+    fn listens_on_every_interface_when_the_host_gives_a_port() {
+        let mut values = values();
+        values.insert("PORT".into(), "8080".into());
+        let config = Config::from_lookup(|key| values.get(key).cloned()).unwrap();
+        assert_eq!(config.bind_address.to_string(), "0.0.0.0:8080");
+
+        values.insert("BIND_ADDRESS".into(), "127.0.0.1:4000".into());
+        let config = Config::from_lookup(|key| values.get(key).cloned()).unwrap();
+        assert_eq!(config.bind_address.to_string(), "127.0.0.1:4000");
+
+        values.remove("BIND_ADDRESS");
+        for value in ["0", "http", "70000", ""] {
+            values.insert("PORT".into(), value.into());
+            assert!(Config::from_lookup(|key| values.get(key).cloned()).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_the_frontend_folder() {
+        let mut values = values();
+        values.insert("STATIC_DIR".into(), "/srv/web".into());
+        let config = Config::from_lookup(|key| values.get(key).cloned()).unwrap();
+        assert_eq!(config.static_dir, Some(PathBuf::from("/srv/web")));
+
+        values.insert("STATIC_DIR".into(), "  ".into());
+        let config = Config::from_lookup(|key| values.get(key).cloned()).unwrap();
+        assert_eq!(config.static_dir, None);
     }
 
     #[test]

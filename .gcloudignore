@@ -1,0 +1,9 @@
+# What gcloud run deploy --source leaves out of the upload. Same idea as .dockerignore.
+.gcloudignore
+.git
+.gitignore
+target/
+frontEnd/node_modules/
+frontEnd/dist/
+.env
+*.log
