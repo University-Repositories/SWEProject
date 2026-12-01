@@ -1,159 +1,45 @@
-# Beat4Beat Frontend Integration Notes
+# How the client talks to the server
 
-This document describes the current frontend behavior and the fields backend
-work will need to supply or receive. The frontend is currently a UI prototype:
-the functions below use local React state, static sample data, navigation, or
-console output. There are no API calls, authentication requests, persistent
-game sessions, or server-driven updates yet.
+Every screen reads and writes through the Rust API under `/api`. The browser only ever talks to one origin: Vite forwards `/api` to the server during development, and in production the server serves the built client itself (see `docs/deploy.md`). Logging in sets an HTTP-only `b4b_session` cookie, and because everything is on one origin the browser sends it with every `fetch` without extra options.
 
-Source files:
+## Screens
 
-- `src/Home.tsx` — landing page and placeholder lobby/auth actions.
-- `src/App.tsx` — game page, local song chain, score, chat, and exit dialog.
-- `src/main.tsx` — route setup.
+| Route | File | What it does | API calls |
+| --- | --- | --- | --- |
+| `/` | `Home.tsx` | Sign in and sign up, start a solo run, create a match, join one by code, resume a match in progress, your record | `auth`, `startGame`, `createMatch`, `joinMatch`, `getCurrentMatch`, `getProfile` |
+| `/solo/:id` | `SoloGamePage.tsx` | Solo run: pick the next song and credit, the chain, credit uses, end the run, report a credit | `getGame`, `submitMove`, `endGame`, `startGame`, `listMyReports`, `createReport` |
+| `/match/:id` | `MatchPage.tsx` | Private match: invite code while waiting, lives, whose turn, countdown, moves, the winner | `getMatch` every second, `submitMatchMove`, `cancelMatch`, `createMatch`, `listMyReports`, `createReport` |
+| `/profile/:username` | `ProfilePage.tsx` | Display name, bio and record. History with Load more. Your own profile adds the edit form and your reports | `getProfile`, `updateProfile`, `getHistory`, `listMyReports` |
+| `/search` | `SearchPage.tsx` | Catalog search and song details | `searchSongs`, `getRecording` |
+| `/moderation` | `ModerationPage.tsx` | Open reports for moderators, resolve with a decision and reason | `listOpenReports`, `resolveReport` |
+| anything else | `main.tsx` | Sends you to `/` | |
 
-## Routes
+A signed-out visit to a game, match or profile page goes back to `/` and opens the sign-in box (`lib/useSession.ts`).
 
-| Route | Component | Current behavior |
-|---|---|---|
-| `/` | `Home` | Landing page. |
-| `/game/:gameCode` | `App` | Game page. The route parameter is not currently read by `App`. |
-| Any other path | Redirect | Redirects to `/`. |
+## API modules
 
-Quick Queue generates a six-digit number in the browser, logs it, and navigates
-to `/game/{gameCode}`. This does not yet create a real matchmaking request.
-Forfeit navigates to `/`.
+All of them use `request` from `api/auth.ts`, which throws `ApiRequestError` with the status and the server's error body for any non-2xx answer.
 
-## Frontend functions
+| File | Routes |
+| --- | --- |
+| `api/auth.ts` | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` |
+| `api/catalog.ts` | `GET /api/catalog/search?q=&limit=`, `GET /api/catalog/recordings/{id}` |
+| `api/games.ts` | `POST /api/games`, `GET /api/games/{id}`, `POST /api/games/{id}/moves`, `POST /api/games/{id}/end` |
+| `api/matches.ts` | `POST /api/matches`, `POST /api/matches/join`, `GET /api/matches/current`, `GET /api/matches/{id}`, `POST /api/matches/{id}/moves`, `POST /api/matches/{id}/cancel` |
+| `api/profiles.ts` | `GET /api/users/{username}`, `PATCH /api/users/me`, `GET /api/users/{username}/games?limit=&before=` |
+| `api/reports.ts` | `POST /api/reports`, `GET /api/reports` |
+| `api/moderation.ts` | `GET /api/moderation/reports`, `POST /api/moderation/reports/{id}/resolve` |
 
-### Landing page (`Home.tsx`)
+Request and response types come from `api/generated/`, which `cargo test` writes from the Rust types with ts-rs. Don't edit those files by hand. CI fails if they are out of date.
 
-| Function | Parameters | Return/output | Current behavior and backend relevance |
-|---|---|---|---|
-| `getLandingStats()` | None | `LandingStats` object | Returns hard-coded sample values: `liveBattles: 128`, `globalConnections: 2048`, `syncLatency: "24 ms"`, `longestChain: 37`. Replace with a stats API/query. |
-| `Home()` | None | React element | Renders the landing page. Owns modal and form state; uses React Router navigation. |
-| `handleSettings()` | None | `void` | Logs that settings were clicked. Connect to user settings UI/API. |
-| `handleCreateLobby()` | None | `void` | Logs that lobby creation was clicked. Connect to lobby creation; likely needs current user/session data. |
-| `logAuthAction(action)` | `action`: `'Sign in' \| 'Sign up'` | `void` | Logs the action, username, and password. Replace with authentication requests and never log the plaintext password in production. |
-| `handleJoinLobby(code)` | `code: string` | `void` | Logs the entered lobby code. Connect to lobby lookup/join and handle invalid/full/expired codes. |
-| `handleQuickQueue()` | None | `void` | Generates a random six-digit `gameCode`, logs it, then navigates to `/game/{gameCode}`. Replace random generation/navigation with a matchmaking response from the backend. |
+## Shared pieces
 
-Landing-page local state:
+- `components/MovePicker.tsx`: the two steps of a move. Search for a song (`SongSearch`), then pick one of its credits (`CreditList`). Credits that are also on the previous song are marked SHARED, and used-up credits are disabled. Focus moves to the credits after a pick and to the Link button after a credit, so a whole move works from the keyboard.
+- `components/ChainView.tsx`: the chain newest first, who linked each pair and with which credit, the credit uses panel, and the report form. A report sends the credit id, with the song and credit written in front of the note so the moderator knows which link it is about.
+- `components/AppHeader.tsx`: the header on every page except home and moderation.
+- `lib/messages.ts`: turns move rejections and API error codes into sentences.
+- `lib/reports.ts`: the newest report status for each credit, for the "Waiting for review" and "Reviewed" labels.
 
-| State | Type | Purpose |
-|---|---|---|
-| `isSignInOpen` | `boolean` | Controls whether the sign-in/sign-up modal is shown. |
-| `lobbyCode` | `string` | Controlled input value submitted to `handleJoinLobby`. |
-| `username` | `string` | Controlled authentication username. |
-| `password` | `string` | Controlled authentication password. Currently exposed in the debug log; remove that behavior when wiring authentication. |
-| `stats` | `LandingStats` | Static values displayed in the four landing-page counters. |
+## Matches and time
 
-### Game page (`App.tsx`)
-
-| Function | Parameters | Return/output | Current behavior and backend relevance |
-|---|---|---|---|
-| `createAlbumImage()` | None | `string` data URI | Creates the same inline SVG sample album art for each generated song. Replace `albumImage` with a backend/media URL or asset reference. |
-| `createSong(title, owner)` | `title: string`; `owner: 'starting' \| 'player-one' \| 'player-two'` (defaults to `'player-one'`) | `Song` | Creates a sample song. Artist, year, credits, and art are hard-coded; `id` is generated locally using `Date.now() + Math.random()`. Backend song search should return these fields plus stable identifiers and the user/player who made the connection. |
-| `createInitialSongs()` | None | `Song[]` | Creates one starting card titled `"Neon Skyline"` with `playerId: "starting"` and an empty player name. Replace with the match's initial/seed song. |
-| `App()` | None | React element | Renders the match header, connection form, song chain, chat, and exit dialog. Owns all current match state locally. |
-| `showInputFeedback(kind)` | `kind: 'wrong' \| 'valid'` | `void` | Displays red or green input feedback, then clears it after 2.2 seconds. It cancels any earlier feedback timer/frame before showing new feedback. |
-| `clearInputFeedback()` | None | `void` | Cancels pending feedback work and removes the current input glow, used when the user edits the input. |
-| `submitConnection(event)` | `FormEvent<HTMLFormElement>` | `void` | Trims/logs the entry and clears the input. If the trimmed text is exactly `"wrong"` ignoring case, displays red feedback and makes no card or score change. Any other non-empty value creates a sample song, prepends it to the chain, increments Player 1's score, and shows green feedback. Replace the sample validation/creation with a backend connection-validation request. |
-| `submitChat(event)` | `FormEvent<HTMLFormElement>` | `void` | Trims/logs a message and appends it to local chat under the static Player 1 name. Replace local append with a chat message send and server/broadcast update. |
-
-### Data types and constants
-
-```ts
-type Song = {
-  id: number
-  title: string
-  artist: string
-  year: number
-  credits: string
-  albumImage: string
-  playerId: 'starting' | 'player-one' | 'player-two'
-  playerName: string
-}
-
-type ChatMessage = {
-  id: number
-  text: string
-}
-```
-
-`playerName` is currently the hard-coded string `"Player One"`.
-`playerId` is currently `"player-one"`.
-`playerLabels` maps the IDs to `"Starting Card"`, `"PLAYER 1"`, and `"PLAYER 2"`.
-Use stable backend player/song/message IDs when connecting real sessions.
-
-Game page local state:
-
-| State/ref | Type | Purpose |
-|---|---|---|
-| `isExitModalOpen` | `boolean` | Controls the forfeit confirmation modal. |
-| `connection` | `string` | Current controlled song/connection input. |
-| `inputFeedback` | `{ kind: 'wrong' \| 'valid'; id: number } \| null` | Current timed input feedback. The local `id` changes on repeat submissions to restart the animation. |
-| `playerOneScore` | `number` | Starts at `0`; increments once per accepted non-empty, non-`"wrong"` entry. |
-| `songs` | `Song[]` | Local song chain, newest entry first. |
-| `chatInput` | `string` | Current controlled chat input. |
-| `messages` | `ChatMessage[]` | Local chat history; message IDs are generated with `Date.now() + Math.random()`. |
-| `songListRef` | `HTMLDivElement` ref | Scroll container; smoothly scrolls to the top when the song array changes. |
-| `feedbackTimerRef`, `feedbackFrameRef`, `feedbackIdRef` | Timer/frame/number refs | Manage and restart the temporary input glow. |
-
-## DOM IDs and modification hooks
-
-IDs listed as fixed are currently unique and stable in the rendered page.
-Song-card IDs include a locally generated song ID and will change each render
-session; do not treat them as durable backend identifiers.
-
-| ID | Element/data | Current value/source | Intended use |
-|---|---|---|---|
-| `home-title` | Landing page heading | Static landing copy | Landing-page heading hook. |
-| `lobby-code` | Join-lobby input | React state `lobbyCode` | Lobby code entry. |
-| `sign-in-title` | Authentication modal heading | Static copy | Modal/accessibility association. |
-| `username` | Authentication input | React state `username` | Sign-in/sign-up identifier. |
-| `password` | Authentication input | React state `password` | Credential input; sensitive. |
-| `player-one-name` | Match header name | Constant `playerName` | Replace with authenticated/match player display name. |
-| `player-one-rating` | Match header rating | Placeholder `[#]` | Replace with Player 1 rating. |
-| `player-one-score` | Match header score | React state `playerOneScore` | Update from authoritative match score when backend scoring is connected. |
-| `player-two-name` | Opponent name | Placeholder `"Guest Player"` | Replace with opponent display name. |
-| `player-two-rating` | Opponent rating | Placeholder `[#]` | Replace with opponent rating. |
-| `player-two-score` | Opponent score | Static `0` | Replace with opponent score. |
-| `game-timer` | Match timer | Static `100` | Replace with server/match timer updates. |
-| `connection-input` | Song/connection input | React state `connection` | Entry submitted for validation. `data-feedback-id` is a transient animation restart token, not a match ID. |
-| `song-player-{song.id}` | Song's player badge | `playerLabels[song.playerId]` | Dynamic attribution hook; `{song.id}` is a temporary frontend-generated ID. |
-| `song-player-name-{song.id}` | Song's player name | `song.playerName` (empty for starting card) | Dynamic display-name hook; `{song.id}` is a temporary frontend-generated ID. |
-| `chat-input` | Chat message input | React state `chatInput` | Message text entered by current player. |
-| `exit-title` | Forfeit dialog heading | Static warning | Accessibility association for confirmation dialog. |
-
-The SVG used to draw album art also contains an internal SVG gradient ID `"a"`;
-it is unrelated to DOM or backend integration.
-
-## CSS hooks for player-specific appearance
-
-Song cards derive their class from `Song.playerId`:
-
-| `playerId` | Card class | Badge class | Current visual |
-|---|---|---|---|
-| `starting` | `song-card--starting` | `player-tag--starting` | Neutral gray. |
-| `player-one` | `song-card--player-one` | `player-tag--player-one` | Purple card tint; lime badge. |
-| `player-two` | `song-card--player-two` | `player-tag--player-two` | Teal card tint and badge. |
-
-To add players, extend the `Song['playerId']` union, `playerLabels` map, and
-matching card/badge color rules in `src/App.css`.
-
-## Integration boundary
-
-The current frontend does not define an HTTP/WebSocket API contract. When
-adding backend calls, the main operations that need server integration are:
-
-1. Authenticate or register using username/password; return a session/user.
-2. Create/join a lobby and quick-queue; return a real match ID and players.
-3. Validate a connection against the active song/chain; return acceptance,
-   canonical song metadata, and authoritative scores.
-4. Send/broadcast chat messages with sender identity and server message IDs.
-5. Deliver live stats, player ratings, timer, and score updates.
-
-Prefer stable server-provided identifiers and authoritative scores. Treat DOM
-IDs as presentation hooks only; backend code should communicate through an API
-or a shared frontend data layer rather than querying or mutating the DOM.
+The match page asks for the match every second and keeps whichever answer has the higher `version`, so a slow poll can't undo a move. The countdown uses `turnEndsAt` and `serverTime` from the server, so a wrong clock on the laptop doesn't change it. Turn timeouts are applied by the server whenever someone asks for the match, so nothing has to run in the background.

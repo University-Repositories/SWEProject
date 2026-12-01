@@ -11,7 +11,7 @@ A two player PVP game where players name songs related to each other by their ar
 | `authentication/` | `authentication` crate: accounts service                                   |
 | `server/`         | `server` crate: web server and API                                         |
 | `frontEnd/`       | React and TypeScript client, built with Vite                               |
-| `docs/`           | Demo script for the final review                                           |
+| `docs/`           | Demo script for the final review and the hosting guide                     |
 
 The root `Cargo.toml` makes the four Rust folders one Cargo workspace, so every `cargo` command below runs from the repo root.
 
@@ -107,7 +107,9 @@ The server reads these from `.env` or the environment.
 | `SESSION_TTL_SECONDS` | Yes      |                  | How long a login lasts, in seconds                     |
 | `COOKIE_SECURE`       | Yes      |                  | `true` only when the site is served over HTTPS         |
 | `BIND_ADDRESS`        | No       | `127.0.0.1:3000` | Address and port the server listens on                 |
+| `PORT`                | No       |                  | Used by hosts like Cloud Run. When `BIND_ADDRESS` is unset, the server listens on `0.0.0.0:PORT` |
 | `TURN_SECONDS`        | No       | `45`             | Seconds a player has to answer in a match, 1 to 3600   |
+| `STATIC_DIR`          | No       |                  | Folder with the built client (`frontEnd/dist`). When set, the server serves the site as well as `/api` |
 
 ## Everyday commands
 
@@ -121,7 +123,7 @@ The server reads these from `.env` or the environment.
 | Build                          | `cargo build`                                   |
 | Run all tests                  | `cargo test`                                    |
 | Run database tests             | `cargo test -p data_management --test game_db_test` |
-| Run route tests                | `cargo test -p authentication -p server --test accounts --test games --test matches -- --ignored` |
+| Run route tests                | `cargo test -p authentication -p server --test accounts --test catalog --test games --test matches -- --ignored` |
 | Run catalog import             | `cargo run -p data_management --bin catalog_import` |
 | Format code                    | `cargo fmt --all`                               |
 | Lint                           | `cargo clippy --all-targets -- -D warnings`     |
@@ -153,6 +155,10 @@ One laptop runs everything and the second laptop only needs a browser.
 5. If the page does not load, allow port 5173 through the host's firewall. Windows asks the first time Vite runs, so choose private networks. Campus Wi-Fi often blocks laptops from reaching each other, so if it still fails, connect both laptops to a phone hotspot and use the new `Network:` address.
 
 To play a match, one player creates it and reads out the 6 character invite code, and the other joins with that code. Set `TURN_SECONDS` lower in `.env` for a faster demo. The full run-through for the final review is in [docs/demo-script.md](docs/demo-script.md).
+
+## Hosted site
+
+The same code runs on the internet with one Cloud Run service and a Neon database, so players only need a link and nobody has to share a network. The `Dockerfile` builds the client and the server into one image, and the server serves both from the same address. Setup, redeploys and troubleshooting are in [docs/deploy.md](docs/deploy.md).
 
 ## Workflow
 
@@ -187,6 +193,7 @@ report creation, and report resolution.
 | `POST /api/games/{id}/moves` | `200 MoveResult`, including moves the game rules reject. |
 | `POST /api/games/{id}/end` | `200 GameState` on the first end and `409 GAME_ENDED` on repeats. |
 | `POST /api/reports` | `201 Report`. Send a move ID or credit ID and an explanation. |
+| `GET /api/reports` | `200` with your own reports, newest first. |
 | `GET /api/reports/{id}` | `200 Report` for the reporter. |
 | `GET /api/moderation/reports?status=open` | `200` with open reports, oldest first. Moderator only. |
 | `POST /api/moderation/reports/{id}/resolve` | `200 Report`. Send `decision` (`upheld` or `dismissed`) and `reason`. Moderator only. |

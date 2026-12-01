@@ -1,0 +1,9 @@
+.git
+.github
+target
+**/target
+frontEnd/node_modules
+frontEnd/dist
+.env
+**/.env
+**/*.log
