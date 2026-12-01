@@ -30,10 +30,17 @@ pub fn router(state: AppState) -> Router {
     // i want auth routes grouped beside the health check
     let api = Router::new()
         .route("/health", get(health))
+        .nest("/users", crate::profiles::router(state.clone()))
         .nest("/auth", crate::auth::router(state.clone()))
         .nest("/catalog", crate::catalog::router(state.clone()))
         .nest("/chain", crate::chain::router(state.clone()))
-        .nest("/matches", crate::matches::router(state.clone()));
+        .nest("/matches", crate::matches::router(state.clone()))
+        .nest("/games", crate::games::router(state.clone()))
+        .nest("/reports", crate::reports::router(state.clone()))
+        .nest(
+            "/moderation/reports",
+            crate::reports::moderation_router(state.clone()),
+        );
     Router::new()
         .nest("/api", api)
         .fallback(not_found)

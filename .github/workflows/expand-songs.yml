@@ -1,0 +1,78 @@
+# Grows dataManagement/data/musicbrainz_subset.json from the seed list without tying up a laptop.
+# Run it from the Actions tab, then download the "musicbrainz_subset" artifact and commit the file.
+name: Expand song catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes to spend on MusicBrainz lookups (the job is cut off at 6 hours)
+        default: "320"
+      limit:
+        description: Only look up this many seeds, 0 for all of them
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  expand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: beat4beat
+          POSTGRES_PASSWORD: beat4beat
+          POSTGRES_DB: beat4beat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U beat4beat"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore MusicBrainz answers from earlier runs
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/beat4beat-musicbrainz
+          key: musicbrainz-${{ github.run_id }}
+          restore-keys: musicbrainz-
+
+      - name: Look up the seed songs
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          LIMIT: ${{ inputs.limit }}
+        run: python3 dataManagement/scripts/expand_catalog.py --minutes "$MINUTES" --limit "$LIMIT"
+
+      - name: Keep the MusicBrainz answers for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/beat4beat-musicbrainz
+          key: musicbrainz-${{ github.run_id }}
+
+      - name: Check the new file imports
+        env:
+          DATABASE_URL: postgres://beat4beat:beat4beat@localhost:5432/beat4beat
+        run: |
+          cargo run --release -p data_management --bin catalog_import -- dataManagement/data/musicbrainz_subset.json | tee import.log
+          {
+            echo '### Import check'
+            echo '```'
+            tail -n 5 import.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bigger catalog
+        uses: actions/upload-artifact@v4
+        with:
+          name: musicbrainz_subset
+          path: dataManagement/data/musicbrainz_subset.json
+          if-no-files-found: error
