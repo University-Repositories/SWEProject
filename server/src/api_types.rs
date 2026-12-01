@@ -395,3 +395,44 @@ mod tests {
         assert!(value["game"].get("endedAt").unwrap().is_null());
     }
 }
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Profile {
+    pub username: String,
+    pub display_name: Option<String>,
+    pub bio: Option<String>,
+    pub record: ProfileRecord,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProfileRecord {
+    pub best_solo_chain: i32,
+    #[ts(type = "number")]
+    pub matches_won: i64,
+    #[ts(type = "number")]
+    pub matches_lost: i64,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GameSummary {
+    pub id: Uuid,
+    pub mode: String,
+    pub accepted_links: Option<i32>,
+    pub opponent_username: Option<String>,
+    pub won: Option<bool>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct UpdateProfileRequest {
+    pub display_name: String,
+    pub bio: String,
+}

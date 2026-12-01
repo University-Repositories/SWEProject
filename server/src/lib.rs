@@ -10,6 +10,7 @@ pub mod game_sessions;
 mod games;
 pub mod json;
 mod matches;
+mod profiles;
 mod reports;
 
 use sqlx::{ConnectOptions, PgPool, postgres::PgPoolOptions};

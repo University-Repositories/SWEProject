@@ -586,3 +586,199 @@ async fn reviews_reports_without_changing_the_game() {
 
     db.finish().await;
 }
+
+async fn profile_request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+    status: u16,
+) -> Value {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let body = match body {
+        Some(value) => {
+            request = request.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    check(
+        app.clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap(),
+        status,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires ACCOUNT_TEST_DATABASE_URL"]
+async fn edits_only_the_signed_in_profile_and_keeps_it_after_login() {
+    let db = TestApp::new().await;
+    check(
+        send(
+            &db.app,
+            "/register",
+            Some(input("Sam", "TestPass123!")),
+            None,
+        )
+        .await,
+        201,
+    )
+    .await;
+    check(
+        send(
+            &db.app,
+            "/register",
+            Some(input("Other", "TestPass123!")),
+            None,
+        )
+        .await,
+        201,
+    )
+    .await;
+    let response = send(&db.app, "/login", Some(input("Sam", "TestPass123!")), None).await;
+    let cookie = session_cookie(&response);
+    check(response, 204).await;
+
+    profile_request(&db.app, "GET", "/api/users/Sam", None, None, 401).await;
+    profile_request(
+        &db.app,
+        "PATCH",
+        "/api/users/me",
+        Some(json!({"displayName": "sam", "bio": ""})),
+        None,
+        401,
+    )
+    .await;
+    profile_request(&db.app, "GET", "/api/users/Sam/games", None, None, 401).await;
+    profile_request(
+        &db.app,
+        "GET",
+        "/api/users/missing",
+        None,
+        Some(&cookie),
+        404,
+    )
+    .await;
+    let initial = profile_request(&db.app, "GET", "/api/users/sam", None, Some(&cookie), 200).await;
+    assert_eq!(initial["record"]["bestSoloChain"], 0);
+    let saved = profile_request(
+        &db.app,
+        "PATCH",
+        "/api/users/me",
+        Some(json!({
+            "displayName": "sam c",
+            "bio": "music stuff"
+        })),
+        Some(&cookie),
+        200,
+    )
+    .await;
+    assert_eq!(saved["displayName"], "sam c");
+    profile_request(
+        &db.app,
+        "PATCH",
+        "/api/users/me",
+        Some(json!({"displayName": "changed", "bio": "", "username": "Other"})),
+        Some(&cookie),
+        400,
+    )
+    .await;
+    let boundary = profile_request(
+        &db.app,
+        "PATCH",
+        "/api/users/me",
+        Some(json!({"displayName": "é".repeat(30), "bio": "é".repeat(160)})),
+        Some(&cookie),
+        200,
+    )
+    .await;
+    assert_eq!(boundary["displayName"], "é".repeat(30));
+    for (name, bio, field) in [
+        ("x".repeat(31), String::new(), "displayName"),
+        (" ".into(), String::new(), "displayName"),
+        ("sam".into(), "x".repeat(161), "bio"),
+    ] {
+        let error = profile_request(
+            &db.app,
+            "PATCH",
+            "/api/users/me",
+            Some(json!({
+                "displayName": name, "bio": bio
+            })),
+            Some(&cookie),
+            400,
+        )
+        .await;
+        assert_eq!(error["error"]["field"], field);
+    }
+    let other = profile_request(&db.app, "GET", "/api/users/Other", None, Some(&cookie), 200).await;
+    assert!(other["displayName"].is_null());
+    let history = profile_request(
+        &db.app,
+        "GET",
+        "/api/users/Sam/games",
+        None,
+        Some(&cookie),
+        200,
+    )
+    .await;
+    assert_eq!(history, json!([]));
+    data_management::seed_dev_fixture(&db.pool).await.unwrap();
+    let user = data_management::UserRepo::new(db.pool.clone())
+        .find_by_username("Sam")
+        .await
+        .unwrap()
+        .unwrap();
+    let opening: Uuid = sqlx::query_scalar("SELECT id FROM recordings LIMIT 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let games = data_management::GameRepo::new(db.pool.clone());
+    let older = games.create_solo(user.id, opening).await.unwrap();
+    assert!(games.end(older.id, 2).await.unwrap());
+    let newer = games.create_solo(user.id, opening).await.unwrap();
+    assert!(games.end(newer.id, 3).await.unwrap());
+    let _active = games.create_solo(user.id, opening).await.unwrap();
+    let first = profile_request(
+        &db.app,
+        "GET",
+        "/api/users/Sam/games?limit=1",
+        None,
+        Some(&cookie),
+        200,
+    )
+    .await;
+    assert_eq!(first[0]["id"], newer.id.to_string());
+    let before = first[0]["endedAt"].as_str().unwrap();
+    let path = format!("/api/users/Sam/games?limit=1&before={before}");
+    let second = profile_request(&db.app, "GET", &path, None, Some(&cookie), 200).await;
+    assert_eq!(second[0]["id"], older.id.to_string());
+    let saved = profile_request(&db.app, "GET", "/api/users/Sam", None, Some(&cookie), 200).await;
+    assert_eq!(saved["record"]["bestSoloChain"], 3);
+
+    profile_request(
+        &db.app,
+        "GET",
+        "/api/users/Sam/games?limit=0",
+        None,
+        Some(&cookie),
+        400,
+    )
+    .await;
+    check(send(&db.app, "/logout", None, Some(&cookie)).await, 204).await;
+    let response = send(&db.app, "/login", Some(input("Sam", "TestPass123!")), None).await;
+    let cookie = session_cookie(&response);
+    check(response, 204).await;
+    assert_eq!(
+        profile_request(&db.app, "GET", "/api/users/Sam", None, Some(&cookie), 200).await,
+        saved
+    );
+    db.finish().await;
+}
