@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+﻿import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { describeAuthError, getCurrentUser, login, logout, register } from './api/auth'
 import type { User } from './api/generated/User'
 import './Home.css'
@@ -125,6 +125,11 @@ function Home() {
           <span>Beat4Beat</span>
         </a>
         <nav className="header-actions" aria-label="Main navigation">
+          {user?.role === 'moderator' && (
+            <Link className="settings-button" to="/moderation">
+              Moderator
+            </Link>
+          )}
           <button className="settings-button" type="button" onClick={handleSettings}>
             <span aria-hidden="true">⚙</span>
             Settings
