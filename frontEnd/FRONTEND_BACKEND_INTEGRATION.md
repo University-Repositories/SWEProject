@@ -34,7 +34,7 @@ Request and response types come from `api/generated/`, which `cargo test` writes
 
 ## Shared pieces
 
-- `components/MovePicker.tsx`: the two steps of a move. Search for a song (`SongSearch`), then pick one of its credits (`CreditList`). Credits that are also on the previous song are marked SHARED, and used-up credits are disabled. Focus moves to the credits after a pick and to the Link button after a credit, so a whole move works from the keyboard.
+- `components/MovePicker.tsx`: the two steps of a move. Search for a song by title (`SongSearch`), then pick one of the credits it shares with the previous song (`CreditList`). Its other credits are shown but can't be picked, and neither can shared credits that are used up. When nothing can be picked, the picker says why and focus goes to Change song. Otherwise focus moves to the first credit after a pick and to the Link button after a credit, so a whole move works from the keyboard.
 - `components/ChainView.tsx`: the chain newest first, who linked each pair and with which credit, the credit uses panel, and the report form. A report sends the credit id, with the song and credit written in front of the note so the moderator knows which link it is about.
 - `components/AppHeader.tsx`: the header on every page except home and moderation.
 - `lib/messages.ts`: turns move rejections and API error codes into sentences.
