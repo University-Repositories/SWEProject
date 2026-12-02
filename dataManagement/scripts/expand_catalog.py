@@ -1,15 +1,8 @@
-#!/usr/bin/env python3
 """Adds songs from MusicBrainz to dataManagement/data/musicbrainz_subset.json.
 
     python3 dataManagement/scripts/expand_catalog.py --limit 5 --dry-run   # quick check
     python3 dataManagement/scripts/expand_catalog.py                       # every seed
     python3 dataManagement/scripts/expand_catalog.py --minutes 60          # stop after an hour
-
-Seeds are "title | artist" lines in seed_songs.txt. MusicBrainz allows one request a
-second, so a song takes about 3 seconds. Ctrl+C or --minutes stops early and still saves
-what was found, and every response is cached in ~/.cache/beat4beat-musicbrainz so a
-rerun skips straight to where the last one stopped. The "Expand song catalog" GitHub
-Actions workflow runs the same thing without a laptop.
 """
 
 import argparse
@@ -378,13 +371,11 @@ def read_seeds(path):
                 sections[-1].append((parts[0], parts[1]))
             else:
                 print(f"skipping bad seed line: {line!r}")
-    # One seed from each section in turn, so stopping early still gives a mix.
     longest = max(len(section) for section in sections)
     return [section[i] for i in range(longest) for section in sections if i < len(section)]
 
 
 def write_job_summary(before, kept, dropped, missing, songs, credits, left):
-    # GitHub Actions shows this on the run page. Outside Actions the variable is not set.
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
