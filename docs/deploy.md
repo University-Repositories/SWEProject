@@ -6,15 +6,15 @@ What you end up with is an address like `https://beat4beat-abc123xyz-uk.a.run.ap
 
 ## What you need
 
-- A Google Cloud project with billing turned on (the free trial works) and the [gcloud CLI](https://cloud.google.com/sdk/docs/install). Log in once with `gcloud auth login` and pick the project with `gcloud config set project <project-id>`.
+- A Google Cloud project with billing turned on (the free trial works) and the [gcloud CLI](https://cloud.google.com/sdk/docs/install). Cloud Shell, the terminal button at the top of the Cloud console, already has gcloud and git, so nothing has to be installed. Elsewhere, log in once with `gcloud auth login`. Either way, pick the project with `gcloud config set project <project-id>`.
 - A [Neon](https://neon.com) account. The free plan is enough.
-- The repo checked out at the commit you want live, with Rust installed as in the README.
+- The repo checked out at the commit you want live. Nothing is compiled on your machine; Cloud Build does that.
 
 Cloud Run and Neon both have free usage tiers that a class demo stays inside. Setting a budget alert under Billing is a cheap safety net.
 
 ## 1. Create the database
 
-1. In Neon, create a project with Postgres 17 (what CI uses) in **AWS US East 1 (N. Virginia)**. Every request runs several queries, so the database and the server should be in the same area. Step 3 puts the server in `us-east4`, which is also in Virginia. If you pick another Neon region, pick the Cloud Run region closest to it.
+1. In Neon, create a project with Postgres 17 (what CI uses) in **AWS US East 1 (N. Virginia)**. Every request runs several queries, so the database and the server should be in the same area. Step 2 puts the server in `us-east4`, which is also in Virginia. If you pick another Neon region, pick the Cloud Run region closest to it.
 2. Open **Connect**, turn **Connection pooling off**, and copy the connection string. It looks like:
 
    ```
@@ -27,30 +27,7 @@ Cloud Run and Neon both have free usage tiers that a class demo stays inside. Se
 
 This string is the `DATABASE_URL` everywhere below. It contains the password, so keep it out of the repo and out of chat.
 
-## 2. Load the songs
-
-From the repo root on your laptop:
-
-```
-# macOS, Linux, Git Bash
-DATABASE_URL='<connection string>' cargo run --release -p data_management --bin catalog_import
-
-# Windows PowerShell
-$env:DATABASE_URL='<connection string>'; cargo run --release -p data_management --bin catalog_import; Remove-Item Env:DATABASE_URL
-```
-
-It creates the tables, loads the bundled catalog (`dataManagement/data/musicbrainz_subset.json`), and prints a coverage report. Running it again updates rows instead of adding copies. It prints the connection string when it starts, so don't paste its output anywhere.
-
-Every row is a separate round trip, so with the big catalog this can take 10 to 20 minutes over home internet and it prints nothing until the end. If that is too slow, or your network blocks port 5432, run it next to the database instead, after step 3:
-
-```
-gcloud run services describe beat4beat --region us-east4 --format "value(spec.template.spec.containers[0].image)"
-gcloud run jobs deploy beat4beat-import --region us-east4 --image <image printed above> --command catalog_import --set-env-vars "DATABASE_URL=<connection string>" --max-retries 0 --task-timeout 30m --wait
-```
-
-The image already contains `catalog_import` with the catalog compiled in. After a redeploy with a new song file, run both commands again so the job uses the new image.
-
-## 3. Deploy the site
+## 2. Deploy the site
 
 From the repo root:
 
@@ -64,6 +41,7 @@ gcloud run deploy beat4beat --source . --region us-east4 --allow-unauthenticated
 - The build runs as the project's Compute Engine default service account, which needs the Cloud Run Builder role. The second and third commands give it that role using the project number the second one prints. The role takes a couple of minutes to apply, so wait a bit before the first deploy.
 - The first time, it asks to create an Artifact Registry repository. Say yes.
 - Cloud Build runs the `Dockerfile`: it builds the client, builds the server in release mode, and copies both into a small image. A build takes around 10 minutes, most of it compiling Rust.
+- The server creates the tables the first time it starts.
 - At the end it prints a `Service URL`. That is the site.
 - Leave `BIND_ADDRESS` unset. Cloud Run tells the server which port to use through `PORT`, and the image sets `STATIC_DIR` to the built client.
 - `COOKIE_SECURE=true` is required because the site is HTTPS.
@@ -71,19 +49,29 @@ gcloud run deploy beat4beat --source . --region us-east4 --allow-unauthenticated
 
 Check it with `<Service URL>/api/health`, which should answer `{"status":"ok"}`.
 
+## 3. Load the songs
+
+The image also contains `catalog_import`, with `dataManagement/data/musicbrainz_subset.json` from the deployed commit compiled in. Run it as a Cloud Run job, which runs next to the database and takes a few minutes:
+
+```
+IMAGE=$(gcloud run services describe beat4beat --region us-east4 --format "value(spec.template.spec.containers[0].image)")
+gcloud run jobs deploy beat4beat-import --region us-east4 --image "$IMAGE" --command /usr/local/bin/catalog_import --set-env-vars "DATABASE_URL=<connection string>" --max-retries 0 --task-timeout 30m --execute-now --wait
+```
+
+- The first command finds the image the site is running. The second creates the job, runs it once, and waits until it finishes.
+- Running it again updates rows instead of adding copies. After a redeploy with a new song file, run both commands again so the job uses the new image.
+- The job's log starts with the connection string, so don't share that log.
+- Don't run `catalog_import` or `grant_moderator` against this database from a Windows checkout. Git checks the migration files out with Windows line endings there, so a Windows build records different migration checksums, and the server then refuses to start with `database migration failed`. Importing from the image and making moderators in the SQL Editor (step 4) avoids that.
+
 ## 4. Make a moderator
 
-Register the account on the live site first, then from the repo root:
+Register the account on the live site first. Then open the Neon project's **SQL Editor** and run this with the username in the quotes:
 
 ```
-# macOS, Linux, Git Bash
-DATABASE_URL='<connection string>' cargo run --release -p server --bin grant_moderator -- <username>
-
-# Windows PowerShell
-$env:DATABASE_URL='<connection string>'; cargo run --release -p server --bin grant_moderator -- <username>; Remove-Item Env:DATABASE_URL
+UPDATE users SET role = 'moderator' WHERE lower(username) = lower('<username>');
 ```
 
-Refresh the page and the Moderator link shows up in the header.
+It should answer `UPDATE 1`. Refresh the page and the Moderator link shows up in the header.
 
 ## 5. Try it
 
@@ -98,7 +86,7 @@ git pull
 gcloud run deploy beat4beat --source . --region us-east4
 ```
 
-The environment variables from the first deploy stay. New migrations run when the new version starts. If the song file changed, run step 2 again.
+The environment variables from the first deploy stay. New migrations run when the new version starts. If the song file changed, run step 3 again.
 
 ## Before the demo
 
@@ -113,6 +101,7 @@ gcloud run services update beat4beat --region us-east4 --min-instances 0
 
 - Logs: `gcloud run services logs read beat4beat --region us-east4 --limit 50`
 - The deploy says the container failed to start: the logs show `database connection failed` or `database migration failed`. Check the password in `DATABASE_URL`, that it ends with `sslmode=verify-full`, and that the host has no `-pooler`. A certificate error means the host was not copied exactly from Neon. Fix it with `gcloud run services update beat4beat --region us-east4 --update-env-vars "DATABASE_URL=<connection string>"`.
+- `database migration failed` after a tool ran against the database from a Windows checkout: the checksums in `_sqlx_migrations` don't match the server's (see step 3). If the database has nothing worth keeping, empty it in the SQL Editor with `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`, start a new revision with `gcloud run services update beat4beat --region us-east4 --update-env-vars TURN_SECONDS=45` (any settings change makes one), and run step 3 again. To keep the data instead, set each row's `checksum` to the SHA-384 of that migration file with Unix line endings, which is what the server computes.
 - Signing in works but the next page acts signed out: `COOKIE_SECURE` has to be `true` on the HTTPS address and `false` on `http://localhost`.
 - Don't put Firebase Hosting in front of the service for a nicer address. Firebase only forwards a cookie named `__session`, so the `b4b_session` login cookie would never reach the server.
 - The build fails with a message about `Cargo.lock`: a `Cargo.toml` change was merged without its `Cargo.lock` change. Run `cargo build` locally and commit `Cargo.lock`.

@@ -1,5 +1,4 @@
-# Grows dataManagement/data/musicbrainz_subset.json from the seed list without tying up a laptop.
-# Run it from the Actions tab, then download the "musicbrainz_subset" artifact and commit the file.
+# Grows dataManagement/data/musicbrainz_subset.json from the seed list
 name: Expand song catalog
 
 on:
